@@ -36,6 +36,7 @@ from ascii_engine import (
     BG_MODES,
     CHARSET_PRESETS,
     COLOR_MODES,
+    DEFAULT_CUSTOM_TEXT,
     AsciiConfig,
     AsciiConverter,
     SubjectSegmenter,
@@ -594,7 +595,7 @@ class VideoToAsciiApp:
 
         self.lbl_stats = ttk.Label(
             play_bar,
-            text="LIVE DEMO  •  120 kol",
+            text=f"LIVE DEMO  •  {self.config.width} kol",
             style="File.TLabel",
         )
         self.lbl_stats.pack(side=tk.RIGHT)
@@ -617,8 +618,8 @@ class VideoToAsciiApp:
 
         scale_w = ttk.Scale(
             col0,
-            from_=50,
-            to=200,
+            from_=60,
+            to=360,
             orient=tk.HORIZONTAL,
             style="Dark.Horizontal.TScale",
             command=self._on_width_change,
@@ -691,9 +692,33 @@ class VideoToAsciiApp:
         cb_bg.pack(fill=tk.X, pady=(4, 0))
         cb_bg.bind("<<ComboboxSelected>>", self._on_dropdown_change)
 
+        # Baris Input Kalimat Kustom (hanya muncul saat mode "Kalimat Kustom (Teks)" dipilih)
+        self.kalimat_bar = ttk.Frame(ctrl_card, style="Card.TFrame")
+        self.kalimat_bar.grid(row=1, column=0, columnspan=5, sticky="ew", pady=(10, 0))
+
+        ttk.Label(self.kalimat_bar, text="Isi Kalimat:", style="Ctrl.TLabel").pack(side=tk.LEFT, padx=(0, 8))
+        self.var_custom_text = tk.StringVar(value=self.config.custom_text)
+        self.var_custom_text.trace_add("write", self._on_custom_text_change)
+
+        entry_wrap = tk.Frame(self.kalimat_bar, bg="#2f374a", padx=1, pady=1)
+        entry_wrap.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.entry_custom_text = tk.Entry(
+            entry_wrap,
+            textvariable=self.var_custom_text,
+            bg="#232938",
+            fg=self.FG_TEXT,
+            insertbackground="#60a5fa",
+            relief=tk.FLAT,
+            font=("Consolas", 10),
+        )
+        self.entry_custom_text.pack(fill=tk.X, ipady=4, padx=6)
+
+        if self.config.charset_key != "kalimat":
+            self.kalimat_bar.grid_remove()
+
         # Baris Toggle Bawah
         bottom_row = ttk.Frame(ctrl_card, style="Card.TFrame")
-        bottom_row.grid(row=1, column=0, columnspan=5, sticky="ew", pady=(10, 0))
+        bottom_row.grid(row=2, column=0, columnspan=5, sticky="ew", pady=(10, 0))
 
         self.var_enhance = tk.BooleanVar(value=self.config.enhance)
         ttk.Checkbutton(
@@ -972,12 +997,22 @@ class VideoToAsciiApp:
         new_bg = self.bg_label_to_key.get(self.var_bg.get(), "normal")
         self.config.bg_mode = new_bg
 
+        if self.config.charset_key == "kalimat":
+            self.kalimat_bar.grid()
+        else:
+            self.kalimat_bar.grid_remove()
+
         if new_bg in ("subject_only", "hybrid_bg"):
             self._ensure_segmenter_async()
         else:
             self.lbl_ai_status.configure(text="", style="File.TLabel")
 
         self._render_current_frame()
+
+    def _on_custom_text_change(self, *_args) -> None:
+        self.config.custom_text = self.var_custom_text.get()
+        if self.config.charset_key == "kalimat":
+            self._render_current_frame()
 
     def _on_toggle_change(self) -> None:
         self.config.enhance = bool(self.var_enhance.get())
@@ -1010,6 +1045,8 @@ class VideoToAsciiApp:
             str(self.config.contrast),
             "--bg",
             "subject_only" if self.config.bg_mode == "subject_only" else "normal",
+            "--text",
+            self.config.custom_text or DEFAULT_CUSTOM_TEXT,
         ]
         if not self.config.enhance:
             cmd.append("--no-enhance")
@@ -1108,11 +1145,14 @@ class VideoToAsciiApp:
             right_img = self._fit_to_box(composed_rgb, half_w, avail_h)
 
             left_lbl = "WEBCAM ASLI" if self.is_webcam else "VIDEO ASLI"
-            right_lbl = (
-                f"HYBRID BG ({idx_grid.shape[1]}x{idx_grid.shape[0]})"
-                if self.config.bg_mode == "hybrid_bg"
-                else f"ASCII ({idx_grid.shape[1]}x{idx_grid.shape[0]})"
-            )
+            if self.config.bg_mode == "hybrid_bg":
+                right_lbl = f"HYBRID BG ({idx_grid.shape[1]}x{idx_grid.shape[0]})"
+            elif self.config.charset_key == "braille":
+                right_lbl = f"BRAILLE HD ({idx_grid.shape[1] * 2}x{idx_grid.shape[0] * 4} px)"
+            elif self.config.charset_key == "kalimat":
+                right_lbl = f"KALIMAT ({idx_grid.shape[1]}x{idx_grid.shape[0]})"
+            else:
+                right_lbl = f"ASCII ({idx_grid.shape[1]}x{idx_grid.shape[0]})"
             self._draw_badge(left_img, left_lbl)
             self._draw_badge(right_img, right_lbl)
 
@@ -1136,17 +1176,22 @@ class VideoToAsciiApp:
         self.canvas.create_image(cw // 2, ch // 2, image=self._photo_ref, anchor=tk.CENTER)
 
         rows, cols = idx_grid.shape
+        res_info = (
+            f"{cols}x{rows} ({cols * 2}x{rows * 4} px)"
+            if self.config.charset_key == "braille"
+            else f"{cols}x{rows} char"
+        )
         if self.is_webcam:
             rec_tag = f"  •  ● REC {self.webcam_recorder.frames_written}f" if self.webcam_recorder.is_recording else ""
-            self.lbl_stats.configure(text=f"LIVE WEBCAM  •  {cols}x{rows} char{rec_tag}")
+            self.lbl_stats.configure(text=f"LIVE WEBCAM  •  {res_info}{rec_tag}")
         elif self.cap is not None and self.total_frames > 0:
             cur_s = int(self.current_frame_idx / self.fps)
             tot_s = int(self.total_frames / self.fps)
             self.lbl_stats.configure(
-                text=f"{cur_s // 60:02d}:{cur_s % 60:02d} / {tot_s // 60:02d}:{tot_s % 60:02d}  •  {cols}x{rows} char"
+                text=f"{cur_s // 60:02d}:{cur_s % 60:02d} / {tot_s // 60:02d}:{tot_s % 60:02d}  •  {res_info}"
             )
         else:
-            self.lbl_stats.configure(text=f"LIVE DEMO  •  {cols}x{rows} char")
+            self.lbl_stats.configure(text=f"LIVE DEMO  •  {res_info}")
 
     def _tick(self) -> None:
         now = time.perf_counter()
@@ -1206,9 +1251,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--export", "-o", default=None, help="Export langsung ke file .mp4 atau .gif tanpa UI.")
     parser.add_argument("--split", action="store_true", help="Sertakan Split Preview (Asli vs ASCII) saat --export.")
     parser.add_argument("--no-audio", action="store_true", help="Jangan sertakan audio asli saat --export .mp4.")
-    parser.add_argument("--width", "-w", type=int, default=120, help="Lebar karakter ASCII (default: 120).")
+    parser.add_argument("--width", "-w", type=int, default=180, help="Lebar karakter ASCII (default: 180, maks 360).")
     parser.add_argument("--color", choices=list(COLOR_MODES.keys()), default="rgb", help="Mode warna.")
     parser.add_argument("--style", choices=list(CHARSET_PRESETS.keys()), default="detail", help="Gaya karakter.")
+    parser.add_argument("--text", default=DEFAULT_CUSTOM_TEXT, help="Kalimat kustom untuk mode --style kalimat.")
     parser.add_argument("--bg", choices=list(BG_MODES.keys()), default="normal", help="Efek latar AI.")
     parser.add_argument("--contrast", type=float, default=1.15, help="Tingkat kontras (default: 1.15).")
     parser.add_argument("--no-enhance", action="store_true", help="Matikan fitur Auto-HD.")
@@ -1225,6 +1271,7 @@ def main() -> None:
         charset_key=args.style,
         color_mode=args.color,
         bg_mode=args.bg,
+        custom_text=args.text,
         enhance=not args.no_enhance,
         invert=args.invert,
         speed=args.speed,

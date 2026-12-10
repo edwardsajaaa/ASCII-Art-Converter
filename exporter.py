@@ -28,9 +28,9 @@ class ExportOptions:
     output_path: str
     include_audio: bool = True
     split_view: bool = False
-    crf: int = 19  # Kualitas H.264 (18-22 = sangat tajam, ukuran efisien)
+    crf: int = 18  # Kualitas H.264 ekstra tajam untuk detail tinggi / Braille / Kalimat
     gif_fps: float = 15.0
-    gif_max_width: int = 720
+    gif_max_width: int = 960
 
 
 @dataclass

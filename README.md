@@ -15,9 +15,12 @@ Aplikasi Python profesional namun tetap simpel untuk mengubah **Video** maupun *
    - **Normal (Penuh)**: Seluruh frame diubah menjadi ASCII.
    - **Fokus Subjek (Hapus BG)**: Latar belakang dibersihkan otomatis sehingga hanya orang/subjek utama yang tampil tajam dalam ASCII.
    - **Hybrid (BG ASCII)**: Subjek utama tetap tajam seperti video asli sementara seluruh latar belakang berubah menjadi ASCII *real-time* (sangat cocok dipadukan dengan *Matrix Hijau* atau *Retro Amber*).
-4. **Kualitas Visual Tinggi (Auto-HD + Perceptual Density LUT)**
-   - Kalibrasi kepadatan piksel nyata pada font `Consolas`, *CLAHE local contrast*, *unsharp mask*, dan *chromatic normalization* untuk warna RGB yang cerah.
-   - 4 Mode Warna (`Warna Asli RGB`, `Putih Klasik`, `Matrix Hijau`, `Retro Amber`) & 4 Gaya Karakter (`Halus`, `Standar`, `Blok ░▒▓█`, `Minimalis`).
+4. **Kualitas Visual Ultra-Detail (Hingga 360 Kolom + Braille 2×4 + Kalimat Kustom)**
+   - **Slider Resolusi Tinggi (`60–360 kol`)**: Mendukung hingga ~40.000 karakter per frame dengan *dual-tier font scaling* otomatis.
+   - **Ultra-HD Braille (`2×4` sub-piksel)**: Memadatkan **8× lebih banyak piksel** per sel karakter menggunakan *Bayer 4×4 ordered dithering* sehingga detail wajah, garis tipis, dan gradasi hampir setajam video asli.
+   - **Mode Kalimat Kustom (Teks)**: Isi video langsung dengan **kalimat/kata pilihanmu sendiri** (font *Consolas Bold* + modulasi cahaya 256-level & *ambient glow* tipis).
+   - **Auto-HD + Perceptual Density LUT**: Kalibrasi kepadatan piksel nyata pada font `Consolas`, *CLAHE local contrast*, *unsharp mask*, dan *chromatic normalization*.
+   - 4 Mode Warna (`Warna Asli RGB`, `Putih Klasik`, `Matrix Hijau`, `Retro Amber`) & 6 Gaya Karakter (`Halus`, `Ultra-HD Braille`, `Kalimat Kustom`, `Blok ░▒▓█`, `Standar`, `Minimalis`).
 5. **Mode Terminal Bebas Flicker/Ghosting**
    - Sinkronisasi waktu real-time (`perf_counter`), auto-fit ukuran terminal, dan kontrol keyboard (`Spasi`, `C`, `S`, `I`, `+/-`, `Q`).
 
@@ -44,6 +47,12 @@ python video_to_ascii.py contoh_video.mp4
 ### 2. Export Langsung via Terminal (Headless CLI)
 
 ```bash
+# Export ke MP4 Ultra-HD Braille (resolusi 2x4 sub-piksel)
+python video_to_ascii.py contoh_video.mp4 --export hasil_braille.mp4 --style braille --width 240 --color rgb
+
+# Export ke MP4 berisi Kalimat Kustom pilihanmu sendiri
+python video_to_ascii.py contoh_video.mp4 --export hasil_kalimat.mp4 --style kalimat --width 200 --text "BELAJAR PYTHON SERU - "
+
 # Export ke MP4 (H.264 + audio asli) dengan efek Hybrid Matrix
 python video_to_ascii.py contoh_video.mp4 --export hasil_matrix.mp4 --color matrix --bg hybrid_bg
 

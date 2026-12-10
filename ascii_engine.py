@@ -32,19 +32,43 @@ CHARSET_PRESETS: Dict[str, Tuple[str, str]] = {
         "Halus (Detail Tinggi)",
         "".join(chr(c) for c in range(32, 127)),
     ),
-    "standar": (
-        "Standar Klasik",
-        " .,:;irsXA253hMHGS#9B&@",
+    "braille": (
+        "Ultra-HD Braille (2x4)",
+        "",
+    ),
+    "kalimat": (
+        "Kalimat Kustom (Teks)",
+        "",
     ),
     "blok": (
         "Blok Modern (░▒▓█)",
         " ░▒▓█",
+    ),
+    "standar": (
+        "Standar Klasik",
+        " .,:;irsXA253hMHGS#9B&@",
     ),
     "minimal": (
         "Minimalis",
         " .:-=+*#%@",
     ),
 }
+
+DEFAULT_CUSTOM_TEXT = "ASCII STUDIO - PYTHON VIDEO - "
+
+# 4x4 Bayer ordered dithering matrix (normalisasi 0..255) untuk gradasi Ultra-HD Braille halus
+_BAYER_4X4 = (
+    np.array(
+        [
+            [0, 8, 2, 10],
+            [12, 4, 14, 6],
+            [3, 11, 1, 9],
+            [15, 7, 13, 5],
+        ],
+        dtype=np.float32,
+    )
+    + 0.5
+) * (255.0 / 16.0)
 
 COLOR_MODES: Dict[str, Tuple[str, Tuple[int, int, int], Tuple[int, int, int]]] = {
     # key: (Label, Foreground RGB, Background RGB)
@@ -63,25 +87,35 @@ BG_MODES: Dict[str, str] = {
 
 @dataclass
 class AsciiConfig:
-    width: int = 120
+    width: int = 180
     contrast: float = 1.15
     brightness: int = 0
     charset_key: str = "detail"
     color_mode: str = "rgb"
     bg_mode: str = "normal"
+    custom_text: str = DEFAULT_CUSTOM_TEXT
     enhance: bool = True
     invert: bool = False
     speed: float = 1.0
 
 
-def _load_monospace_font(font_size: int = 14) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    candidates = [
-        r"C:\Windows\Fonts\consola.ttf",
-        r"C:\Windows\Fonts\lucon.ttf",
-        r"C:\Windows\Fonts\cour.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-        "/System/Library/Fonts/Menlo.ttc",
-    ]
+def _load_monospace_font(font_size: int = 14, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    candidates = (
+        [
+            r"C:\Windows\Fonts\consolab.ttf",
+            r"C:\Windows\Fonts\courbd.ttf",
+            r"C:\Windows\Fonts\consola.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+        ]
+        if bold
+        else [
+            r"C:\Windows\Fonts\consola.ttf",
+            r"C:\Windows\Fonts\lucon.ttf",
+            r"C:\Windows\Fonts\cour.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+            "/System/Library/Fonts/Menlo.ttc",
+        ]
+    )
     for path in candidates:
         if os.path.exists(path):
             try:
@@ -222,14 +256,41 @@ class SubjectSegmenter:
 class GlyphPack:
     """Menyimpan atlas bitmap karakter & Look-Up Table (LUT) 256-level berbasis kepadatan piksel nyata."""
 
-    def __init__(self, raw_chars: str, font: ImageFont.ImageFont, gw: int, gh: int, is_block: bool = False):
+    def __init__(
+        self,
+        raw_chars: str,
+        font: ImageFont.ImageFont,
+        gw: int,
+        gh: int,
+        mode: str = "ascii",
+    ):
         self.gw = gw
         self.gh = gh
+        self.mode = mode
+        self.char_to_idx: Dict[str, int] = {}
 
-        if is_block:
+        if mode == "blok":
             self.chars = " ░▒▓█"
             self.atlas = self._build_block_atlas(gw, gh)
             self.lut = np.clip((np.arange(256, dtype=np.int32) * 5) // 256, 0, 4).astype(np.uint8)
+        elif mode == "braille":
+            self.chars = "".join(chr(0x2800 + i) for i in range(256))
+            self.atlas = self._build_braille_atlas(gw, gh)
+            self.lut = np.arange(256, dtype=np.uint8)
+        elif mode == "kalimat":
+            # Seluruh ASCII printable (32..126) agar kalimat kustom apa pun dapat dirender cepat
+            printable = [chr(c) for c in range(32, 127)]
+            glyphs = []
+            for ch in printable:
+                im = Image.new("L", (gw, gh), 0)
+                if ch != " ":
+                    draw = ImageDraw.Draw(im)
+                    draw.text((0, 0), ch, 255, font=font)
+                glyphs.append(np.asarray(im, dtype=np.uint8))
+            self.chars = "".join(printable)
+            self.atlas = np.stack(glyphs, axis=0)
+            self.lut = np.arange(256, dtype=np.uint8)
+            self.char_to_idx = {ch: i for i, ch in enumerate(printable)}
         else:
             chars_unique = list(dict.fromkeys(" " + raw_chars))
             raw_glyphs = []
@@ -272,35 +333,80 @@ class GlyphPack:
         atlas[4][:, :] = 255
         return atlas
 
+    @staticmethod
+    def _build_braille_atlas(gw: int, gh: int) -> np.ndarray:
+        """Buat 256 pola titik Braille 2x4 anti-aliased (supersampled 4x) agar Ultra-HD sangat tajam."""
+        ss = 4
+        sw, sh = gw * ss, gh * ss
+        dot_coords = [
+            (int(round(sw * 0.28)), int(round(sh * 0.14))),  # bit 0 (r=0, c=0)
+            (int(round(sw * 0.28)), int(round(sh * 0.38))),  # bit 1 (r=1, c=0)
+            (int(round(sw * 0.28)), int(round(sh * 0.62))),  # bit 2 (r=2, c=0)
+            (int(round(sw * 0.72)), int(round(sh * 0.14))),  # bit 3 (r=0, c=1)
+            (int(round(sw * 0.72)), int(round(sh * 0.38))),  # bit 4 (r=1, c=1)
+            (int(round(sw * 0.72)), int(round(sh * 0.62))),  # bit 5 (r=2, c=1)
+            (int(round(sw * 0.28)), int(round(sh * 0.86))),  # bit 6 (r=3, c=0)
+            (int(round(sw * 0.72)), int(round(sh * 0.86))),  # bit 7 (r=3, c=1)
+        ]
+        radius = max(2, int(round(min(sw / 4.2, sh / 8.2))))
 
-class AsciiConverter:
-    """Engine konversi frame video ke matriks ASCII, gambar preview RGB, maupun string ANSI terminal."""
+        # Pre-render 8 layer titik tunggal lalu komposisikan 256 pola dengan bitwise/max super cepat
+        single_dots = []
+        for cx, cy in dot_coords:
+            canvas = np.zeros((sh, sw), dtype=np.uint8)
+            cv2.circle(canvas, (cx, cy), radius, 255, -1, cv2.LINE_AA)
+            single_dots.append(cv2.resize(canvas, (gw, gh), interpolation=cv2.INTER_AREA))
 
-    def __init__(self, font_size: int = 14):
+        atlas = np.zeros((256, gh, gw), dtype=np.uint8)
+        for mask_val in range(1, 256):
+            acc = np.zeros((gh, gw), dtype=np.uint8)
+            for bit in range(8):
+                if mask_val & (1 << bit):
+                    acc = np.maximum(acc, single_dots[bit])
+            atlas[mask_val] = acc
+        return atlas
+
+
+class _FontTier:
+    """Satu tingkat ukuran font (misal 14pt standar atau 10pt untuk resolusi ultra-tinggi >210 kol)."""
+
+    def __init__(self, font_size: int):
         self.font_size = font_size
-        self.font = _load_monospace_font(font_size)
-
+        self.font = _load_monospace_font(font_size, bold=False)
+        self.font_bold = _load_monospace_font(font_size, bold=True)
         if hasattr(self.font, "getmetrics"):
             ascent, descent = self.font.getmetrics()
-            gh = max(10, ascent + descent)
-            gw = max(6, int(round(self.font.getlength("M"))))
+            gh = max(9, ascent + descent)
+            gw = max(5, int(round(self.font.getlength("M"))))
         else:
-            gw, gh = 8, 15
+            gw, gh = (8, 15) if font_size >= 13 else (6, 11)
 
         self.gw = gw
         self.gh = gh
         self.char_aspect = gw / float(gh)
-
-        self._clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
         self.packs: Dict[str, GlyphPack] = {}
         for key, (_label, chars) in CHARSET_PRESETS.items():
-            self.packs[key] = GlyphPack(
-                raw_chars=chars,
-                font=self.font,
-                gw=self.gw,
-                gh=self.gh,
-                is_block=(key == "blok"),
-            )
+            mode = key if key in ("blok", "braille", "kalimat") else "ascii"
+            use_font = self.font_bold if mode == "kalimat" else self.font
+            self.packs[key] = GlyphPack(raw_chars=chars, font=use_font, gw=self.gw, gh=self.gh, mode=mode)
+
+
+class AsciiConverter:
+    """Engine konversi frame video ke matriks ASCII/Braille/Kalimat, gambar preview RGB, maupun string ANSI."""
+
+    def __init__(self, font_size: int = 14):
+        self.font_size = font_size
+        self._tier_std = _FontTier(font_size)
+        self._tier_hd = _FontTier(max(10, font_size - 4))
+        self.gw = self._tier_std.gw
+        self.gh = self._tier_std.gh
+        self.char_aspect = self._tier_std.char_aspect
+        self.packs = self._tier_std.packs
+        self._clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+
+    def _get_tier(self, cols: int) -> _FontTier:
+        # Gunakan font lebih kompak saat kolom > 210 agar resolusi 360 kol tetap tajam (QHD) & cepat
+        return self._tier_hd if cols > 210 else self._tier_std
 
     def compute_grid_size(
         self,
@@ -311,12 +417,21 @@ class AsciiConverter:
     ) -> Tuple[int, int]:
         """Hitung ukuran grid (cols, rows) dengan mempertahankan rasio asli video."""
         cols = max(16, int(target_cols))
+        tier = self._get_tier(cols)
         video_aspect = frame_h / max(1.0, float(frame_w))
-        rows = max(8, int(round(cols * video_aspect * self.char_aspect)))
+        rows = max(8, int(round(cols * video_aspect * tier.char_aspect)))
         if max_rows is not None and rows > max_rows:
             rows = max(4, int(max_rows))
-            cols = max(16, int(round(rows / max(0.05, video_aspect * self.char_aspect))))
+            cols = max(16, int(round(rows / max(0.05, video_aspect * tier.char_aspect))))
         return cols, rows
+
+    def _apply_tone(self, gray: np.ndarray, config: AsciiConfig) -> np.ndarray:
+        if config.contrast != 1.0 or config.brightness != 0:
+            gray_f = (gray.astype(np.float32) - 128.0) * float(config.contrast) + 128.0 + float(config.brightness)
+            gray = np.clip(gray_f, 0, 255).astype(np.uint8)
+        if config.invert:
+            gray = 255 - gray
+        return gray
 
     def process_frame(
         self,
@@ -327,15 +442,58 @@ class AsciiConverter:
     ) -> Tuple[np.ndarray, np.ndarray]:
         """
         Konversi frame BGR OpenCV menjadi:
-        - idx_grid: uint8 array (rows, cols) berisi index karakter
+        - idx_grid: uint8 array (rows, cols) berisi index karakter / pola Braille
         - rgb_small: uint8 array (rows, cols, 3) berisi warna RGB tiap sel
         """
         h, w = frame_bgr.shape[:2]
         cols, rows = self.compute_grid_size(w, h, config.width, max_rows=max_rows)
+        tier = self._get_tier(cols)
+        pack = tier.packs.get(config.charset_key, tier.packs["detail"])
 
+        # === MODE 1: ULTRA-HD BRAILLE (2x4 sub-pixel per karakter = 8x lebih detail!) ===
+        if config.charset_key == "braille":
+            sub_w, sub_h = cols * 2, rows * 4
+            sub_bgr = cv2.resize(frame_bgr, (sub_w, sub_h), interpolation=cv2.INTER_AREA)
+            sub_gray = cv2.cvtColor(sub_bgr, cv2.COLOR_BGR2GRAY)
+            if config.enhance:
+                sub_gray = self._clahe.apply(sub_gray)
+                blurred = cv2.GaussianBlur(sub_gray, (0, 0), 0.9)
+                sub_gray = cv2.addWeighted(sub_gray, 1.4, blurred, -0.4, 0)
+
+            sub_gray = self._apply_tone(sub_gray, config)
+
+            # Bayer 4x4 Ordered Dithering agar gradasi bayangan Braille super halus
+            bayer_tile = np.tile(_BAYER_4X4, ((sub_h + 3) // 4, (sub_w + 3) // 4))[:sub_h, :sub_w]
+            on_bits = (sub_gray.astype(np.float32) > bayer_tile).astype(np.uint8)
+
+            if config.bg_mode == "subject_only" and fg_mask is not None:
+                sub_mask = cv2.resize(fg_mask, (sub_w, sub_h), interpolation=cv2.INTER_LINEAR)
+                on_bits = np.where(sub_mask >= 0.35, on_bits, 0).astype(np.uint8)
+
+            bits = on_bits.reshape(rows, 4, cols, 2)
+            idx_grid = (
+                (bits[:, 0, :, 0] << 0)
+                | (bits[:, 1, :, 0] << 1)
+                | (bits[:, 2, :, 0] << 2)
+                | (bits[:, 0, :, 1] << 3)
+                | (bits[:, 1, :, 1] << 4)
+                | (bits[:, 2, :, 1] << 5)
+                | (bits[:, 3, :, 0] << 6)
+                | (bits[:, 3, :, 1] << 7)
+            ).astype(np.uint8)
+
+            small_bgr = cv2.resize(sub_bgr, (cols, rows), interpolation=cv2.INTER_AREA)
+            rgb_small = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2RGB)
+            if config.color_mode == "rgb":
+                max_ch = np.maximum(rgb_small.max(axis=-1, keepdims=True).astype(np.float32), 48.0)
+                vivid = np.clip(rgb_small.astype(np.float32) * (248.0 / max_ch), 0, 255)
+                rgb_small = np.clip(vivid * 0.78 + rgb_small.astype(np.float32) * 0.22, 0, 255).astype(np.uint8)
+            return idx_grid, rgb_small
+
+        # === PIPELINE UMUM (ASCII STANDAR / DETAIL / BLOK / KALIMAT KUSTOM) ===
         if config.enhance:
-            mid_w = min(w, cols * 3)
-            mid_h = min(h, rows * 3)
+            mid_w = min(w, max(cols, cols * 2))
+            mid_h = min(h, max(rows, rows * 2))
             mid_bgr = cv2.resize(frame_bgr, (mid_w, mid_h), interpolation=cv2.INTER_AREA)
             mid_gray = cv2.cvtColor(mid_bgr, cv2.COLOR_BGR2GRAY)
 
@@ -349,22 +507,52 @@ class AsciiConverter:
             small_bgr = cv2.resize(frame_bgr, (cols, rows), interpolation=cv2.INTER_AREA)
             gray = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2GRAY)
 
-        if config.contrast != 1.0 or config.brightness != 0:
-            gray_f = (gray.astype(np.float32) - 128.0) * float(config.contrast) + 128.0 + float(config.brightness)
-            gray = np.clip(gray_f, 0, 255).astype(np.uint8)
+        gray = self._apply_tone(gray, config)
+        rgb_small = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2RGB)
 
-        if config.invert:
-            gray = 255 - gray
+        # === MODE 2: KALIMAT KUSTOM (TEKS BERULANG BERGRADASI CAHAYA) ===
+        if config.charset_key == "kalimat":
+            raw_phrase = (config.custom_text or DEFAULT_CUSTOM_TEXT).replace("\n", " ").replace("\r", " ")
+            if not raw_phrase.strip():
+                raw_phrase = DEFAULT_CUSTOM_TEXT
+            if not raw_phrase.endswith(" "):
+                raw_phrase += " "
 
-        pack = self.packs.get(config.charset_key, self.packs["detail"])
+            # Petakan tiap huruf kalimat ke index GlyphPack ASCII printable
+            seq_indices = np.array(
+                [pack.char_to_idx.get(ch, pack.char_to_idx.get(" ", 0)) for ch in raw_phrase],
+                dtype=np.uint8,
+            )
+            total_cells = rows * cols
+            tiled = np.resize(seq_indices, total_cells).reshape(rows, cols)
+
+            # Area sangat gelap atau background terhapus dibuat spasi kosong agar siluet super tajam
+            visible_mask = gray >= 16
+            if config.bg_mode == "subject_only" and fg_mask is not None:
+                mask_grid = cv2.resize(fg_mask, (cols, rows), interpolation=cv2.INTER_AREA)
+                visible_mask &= mask_grid >= 0.35
+
+            idx_grid = np.where(visible_mask, tiled, 0).astype(np.uint8)
+
+            # Modulasi kecerahan tiap huruf kalimat agar detail 256-level video tetap tajam & cerah
+            lum = np.power(gray.astype(np.float32) / 255.0, 0.55)[:, :, None]
+            if config.color_mode == "rgb":
+                max_ch = np.maximum(rgb_small.max(axis=-1, keepdims=True).astype(np.float32), 42.0)
+                vivid = np.clip(rgb_small.astype(np.float32) * (255.0 / max_ch), 0, 255)
+                rgb_small = np.clip(vivid * lum, 0, 255).astype(np.uint8)
+            else:
+                _, (fr, fg, fb), _ = COLOR_MODES.get(config.color_mode, COLOR_MODES["mono"])
+                base_col = np.array([[[fr, fg, fb]]], dtype=np.float32)
+                rgb_small = np.clip(base_col * lum, 0, 255).astype(np.uint8)
+            return idx_grid, rgb_small
+
+        # === MODE 3: ASCII STANDAR / HALUS / BLOK / MINIMALIS ===
         idx_grid = pack.lut[gray]
 
-        # Pada mode Fokus Subjek, bersihkan seluruh sel latar menjadi spasi kosong (index 0)
         if config.bg_mode == "subject_only" and fg_mask is not None:
             mask_grid = cv2.resize(fg_mask, (cols, rows), interpolation=cv2.INTER_AREA)
             idx_grid = np.where(mask_grid >= 0.35, idx_grid, 0).astype(np.uint8)
 
-        rgb_small = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2RGB)
         if config.color_mode == "rgb":
             max_ch = np.maximum(rgb_small.max(axis=-1, keepdims=True).astype(np.float32), 48.0)
             vivid = np.clip(rgb_small.astype(np.float32) * (248.0 / max_ch), 0, 255)
@@ -378,9 +566,10 @@ class AsciiConverter:
         rgb_small: np.ndarray,
         config: AsciiConfig,
     ) -> np.ndarray:
-        """Render matriks ASCII ke gambar RGB (H, W, 3) super cepat memakai Glyph Atlas + OpenCV SIMD."""
-        pack = self.packs.get(config.charset_key, self.packs["detail"])
+        """Render matriks ASCII/Braille/Kalimat ke gambar RGB (H, W, 3) memakai Glyph Atlas + OpenCV SIMD."""
         rows, cols = idx_grid.shape
+        tier = self._get_tier(cols)
+        pack = tier.packs.get(config.charset_key, tier.packs["detail"])
         gh, gw = pack.gh, pack.gw
         out_w, out_h = cols * gw, rows * gh
 
@@ -388,7 +577,14 @@ class AsciiConverter:
         mask_3c = cv2.cvtColor(mask_2d, cv2.COLOR_GRAY2RGB)
         _, (fr, fg, fb), (br, bg_g, bb) = COLOR_MODES.get(config.color_mode, COLOR_MODES["mono"])
 
-        if config.color_mode == "rgb":
+        # Pada mode Kalimat, rgb_small sudah menyimpan gradasi kecerahan warna tiap huruf
+        if config.charset_key == "kalimat":
+            fg_img = cv2.resize(rgb_small, (out_w, out_h), interpolation=cv2.INTER_NEAREST)
+            # Beri 16% ambient glow lembut per sel di belakang huruf tebal agar bentuk gambar & teks sama-sama menonjol
+            letters = cv2.multiply(fg_img, mask_3c, scale=1.0 / 255.0)
+            glow = cv2.multiply(fg_img, (0.16, 0.16, 0.16, 0.0))
+            out = cv2.add(letters, glow)
+        elif config.color_mode == "rgb":
             fg_img = cv2.resize(rgb_small, (out_w, out_h), interpolation=cv2.INTER_NEAREST)
             out = cv2.multiply(fg_img, mask_3c, scale=1.0 / 255.0)
         else:
@@ -426,18 +622,20 @@ class AsciiConverter:
         return ascii_rgb, idx_grid
 
     def frame_to_text(self, idx_grid: np.ndarray, config: AsciiConfig) -> str:
-        """Konversi matriks index karakter menjadi teks ASCII murni (untuk simpan .txt / copy)."""
-        pack = self.packs.get(config.charset_key, self.packs["detail"])
+        """Konversi matriks index karakter menjadi teks ASCII/Braille/Kalimat murni."""
+        tier = self._get_tier(idx_grid.shape[1])
+        pack = tier.packs.get(config.charset_key, tier.packs["detail"])
         char_mat = pack.char_array[idx_grid]
         return "\n".join("".join(row) for row in char_mat.tolist())
 
     def frame_to_ansi(self, idx_grid: np.ndarray, rgb_small: np.ndarray, config: AsciiConfig) -> str:
-        """Format matriks ASCII ke string ANSI terminal bebas artefak ghosting & hemat bandwidth."""
-        pack = self.packs.get(config.charset_key, self.packs["detail"])
+        """Format matriks ASCII/Braille/Kalimat ke string ANSI terminal bebas ghosting."""
+        tier = self._get_tier(idx_grid.shape[1])
+        pack = tier.packs.get(config.charset_key, tier.packs["detail"])
         char_mat = pack.char_array[idx_grid]
         rows_list = char_mat.tolist()
 
-        if config.color_mode != "rgb":
+        if config.color_mode != "rgb" and config.charset_key != "kalimat":
             _, (fr, fg, fb), _ = COLOR_MODES.get(config.color_mode, COLOR_MODES["mono"])
             color_prefix = f"\x1b[38;2;{fr};{fg};{fb}m"
             lines = ["".join(row) for row in rows_list]
@@ -450,8 +648,8 @@ class AsciiConverter:
             parts = []
             prev_r, prev_g, prev_b = -99, -99, -99
             for c_idx, ch in enumerate(char_row):
-                if ch == " ":
-                    parts.append(" ")
+                if ch in (" ", "\u2800"):
+                    parts.append(ch)
                     continue
                 cr, cg, cb = color_row[c_idx]
                 if abs(cr - prev_r) + abs(cg - prev_g) + abs(cb - prev_b) > 12:
