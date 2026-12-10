@@ -565,7 +565,7 @@ class VideoToAsciiApp:
         self.next_due = time.perf_counter()
         self.audio_player.load_async(
             path,
-            initial_time_getter=lambda: self.current_frame_idx / max(1.0, self.fps),
+            initial_time_getter=lambda: 0.0,
             is_playing_getter=lambda: self.is_playing,
             on_ready=lambda ok: self._safe_after(self._on_audio_ready, ok),
         )
@@ -866,9 +866,25 @@ class VideoToAsciiApp:
                 if (self.config.charset_key == "kalimat" and self.config.text_motion != "static") or self.config.distortion_mode in ("glitch", "wave", "crt", "swirl"):
                     self._render_current_frame()
             elif self.cap:
-                for _ in range(min(4, max(0, int((now - self.next_due) / dt)))):
+                # Audio adalah Master Clock: video yang menyesuaikan kecepatan audio (jangan pernah seek audio saat play!)
+                audio_t = self.audio_player.get_time_sec()
+                vid_t = self.current_frame_idx / max(1.0, self.fps)
+
+                if audio_t is not None:
+                    diff = audio_t - vid_t
+                    # Jika video mendahului audio, tunggu audio menyusul agar tetap lip-sync
+                    if diff < -dt * 0.75:
+                        self.root.after(10, self._tick)
+                        return
+                    # Jika video tertinggal di belakang audio, lompati beberapa frame secara halus
+                    skip = min(6, max(0, int(diff / dt) - 1)) if diff > dt * 1.5 else 0
+                else:
+                    skip = min(4, max(0, int((now - self.next_due) / dt)))
+
+                for _ in range(skip):
                     if self.cap.grab():
                         self.current_frame_idx += 1
+
                 ret, frm = self.cap.read()
                 if not ret:
                     self.cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
@@ -878,10 +894,6 @@ class VideoToAsciiApp:
                     ret, frm = self.cap.read()
                 else:
                     self.current_frame_idx += 1
-                    at = self.audio_player.get_time_sec()
-                    vt = self.current_frame_idx / max(1.0, self.fps)
-                    if at is not None and abs(at - vt) > 0.35:
-                        self.audio_player.seek(vt)
                 if ret:
                     self.current_frame_bgr = frm
                     self.var_seek.set(float(min(self.current_frame_idx, max(0, self.total_frames - 1))))

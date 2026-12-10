@@ -1,6 +1,6 @@
 """
-Pemutar audio streaming hemat RAM (~330 KB konstan, berapa pun durasi video)
-menggunakan FFmpeg pipe + bounded chunk queue + sounddevice.
+Pemutar audio streaming anti-putus & hemat RAM (~1 MB konstan, berapa pun durasi video)
+menggunakan FFmpeg pipe + pre-buffered float32 chunk queue + sounddevice (high latency buffer).
 """
 
 from __future__ import annotations
@@ -24,18 +24,20 @@ CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 SAMPLE_RATE = 44100
 CHANNELS = 2
 FRAME_BYTES = CHANNELS * 2
-CHUNK_FRAMES = 4096      # ~93 ms / chunk (~16 KB)
-MAX_BUFFERED_CHUNKS = 20  # Maks ~1.85 detik di RAM (~328 KB tetap!)
+CHUNK_FRAMES = 4096       # ~93 ms per chunk
+PREBUFFER_CHUNKS = 3      # Pre-buffer ~280 ms sebelum bunyi agar tidak pernah underrun
+MAX_BUFFERED_CHUNKS = 32  # Maks ~3.0 detik di RAM (~1 MB tetap!)
 
 
 class VideoAudioPlayer:
-    """Pemutar audio video berbasis FFmpeg streaming dengan RAM konstan <1 MB."""
+    """Pemutar audio streaming bebas putus (master clock) dengan RAM konstan ~1 MB."""
 
     def __init__(self, loop: bool = True):
         self.loop = loop
         self._lock = threading.Lock()
-        self._chunks: Deque[np.ndarray] = deque()
+        self._chunks: Deque[np.ndarray] = deque()  # float32 (-1.0..1.0)
         self._chunk_offset = 0
+        self._primed = False
         self._eof = False
 
         self._video_path: Optional[str] = None
@@ -52,6 +54,7 @@ class VideoAudioPlayer:
         self._thread: Optional[threading.Thread] = None
 
         self.has_audio = False
+        self.underruns = 0
         self.last_error: Optional[str] = None
 
     @property
@@ -63,8 +66,12 @@ class VideoAudioPlayer:
             return
         try:
             self._stream = sd.OutputStream(
-                samplerate=SAMPLE_RATE, channels=CHANNELS, dtype="float32",
-                blocksize=1024, callback=self._callback,
+                samplerate=SAMPLE_RATE,
+                channels=CHANNELS,
+                dtype="float32",
+                blocksize=2048,
+                latency="high",
+                callback=self._callback,
             )
             self._stream.start()
         except Exception as exc:
@@ -97,6 +104,7 @@ class VideoAudioPlayer:
                 return
             self._chunks.clear()
             self._chunk_offset = 0
+            self._primed = False
             self._eof = False
             self._seek_base_sec = max(0.0, start_sec)
             self._played_frames = 0
@@ -114,10 +122,17 @@ class VideoAudioPlayer:
                 cmd = [ffmpeg, "-nostdin", "-v", "error"]
                 if cur_start > 0.01:
                     cmd += ["-ss", f"{cur_start:.3f}"]
-                cmd += ["-i", video_path, "-vn", "-f", "s16le", "-acodec", "pcm_s16le", "-ac", str(CHANNELS), "-ar", str(SAMPLE_RATE), "pipe:1"]
+                cmd += [
+                    "-i", video_path, "-vn",
+                    "-f", "s16le", "-acodec", "pcm_s16le",
+                    "-ac", str(CHANNELS), "-ar", str(SAMPLE_RATE), "pipe:1",
+                ]
 
                 try:
-                    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW)
+                    proc = subprocess.Popen(
+                        cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                        creationflags=CREATE_NO_WINDOW,
+                    )
                 except Exception as exc:
                     self.last_error = str(exc)
                     if not probed and on_probe:
@@ -141,7 +156,7 @@ class VideoAudioPlayer:
                                 full = len(self._chunks) >= MAX_BUFFERED_CHUNKS
                             if not full:
                                 break
-                            time.sleep(0.02)
+                            time.sleep(0.015)
 
                         raw = proc.stdout.read(CHUNK_FRAMES * FRAME_BYTES)
                         if not raw:
@@ -152,12 +167,15 @@ class VideoAudioPlayer:
                         if not usable:
                             continue
 
-                        chunk = np.frombuffer(data[:usable], dtype=np.int16).reshape(-1, CHANNELS).copy()
+                        # Konversi ke float32 di thread feeder agar callback audio 0 alokasi & bebas stutter
+                        chunk = np.frombuffer(data[:usable], dtype=np.int16).reshape(-1, CHANNELS).astype(np.float32) * (1.0 / 32768.0)
                         fire_probe = False
                         with self._lock:
                             if gen_id != self._gen_id:
                                 return
                             self._chunks.append(chunk)
+                            if len(self._chunks) >= PREBUFFER_CHUNKS:
+                                self._primed = True
                             if not probed:
                                 probed = True
                                 self.has_audio = True
@@ -185,6 +203,11 @@ class VideoAudioPlayer:
                         on_probe(False)
                     return
 
+                with self._lock:
+                    # Jika video sangat pendek (<3 chunk), pastikan tetap langsung diputar
+                    if self._chunks:
+                        self._primed = True
+
                 if self.loop and got_any and not stop_ev.is_set():
                     cur_start = 0.0
                     continue
@@ -195,22 +218,24 @@ class VideoAudioPlayer:
         self._thread = threading.Thread(target=feeder, daemon=True)
         self._thread.start()
 
-    def _callback(self, outdata: np.ndarray, frames: int, _ti, _st) -> None:
+    def _callback(self, outdata: np.ndarray, frames: int, _ti, status) -> None:
+        if status and getattr(status, "output_underflow", False):
+            self.underruns += 1
         with self._lock:
-            if not self._playing or not self._chunks:
+            if not self._playing or not self._primed or not self._chunks:
                 outdata.fill(0.0)
                 if self._eof and not self._chunks:
                     self._playing = False
                 return
 
-            gain = 0.0 if self._muted else (self._volume / 32768.0)
+            vol = 0.0 if self._muted else self._volume
             written = 0
             while written < frames and self._chunks:
                 head = self._chunks[0]
                 avail = len(head) - self._chunk_offset
                 take = min(frames - written, avail)
-                if gain > 0.0:
-                    outdata[written : written + take] = head[self._chunk_offset : self._chunk_offset + take].astype(np.float32) * gain
+                if vol > 0.0:
+                    np.multiply(head[self._chunk_offset : self._chunk_offset + take], vol, out=outdata[written : written + take])
                 else:
                     outdata[written : written + take] = 0.0
                 self._chunk_offset += take
@@ -280,12 +305,15 @@ class VideoAudioPlayer:
 
     def get_time_sec(self) -> Optional[float]:
         with self._lock:
-            return None if not self.has_audio else self._seek_base_sec + self._played_frames / float(SAMPLE_RATE)
+            if not self.has_audio or not self._primed:
+                return None
+            return self._seek_base_sec + self._played_frames / float(SAMPLE_RATE)
 
     def unload(self) -> None:
         with self._lock:
             self._gen_id += 1
             self._playing = False
+            self._primed = False
             self._video_path = None
             self.has_audio = False
             self._chunks.clear()
