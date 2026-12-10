@@ -1,39 +1,66 @@
-# Video to ASCII Art Converter
+# Video to ASCII — Professional Studio
 
-Script ini mengubah video menjadi tampilan ASCII art secara real-time di terminal.
+Aplikasi Python profesional namun tetap simpel untuk mengubah **Video** maupun **Live Webcam** menjadi **ASCII Art** berkualitas tinggi — lengkap dengan **AI Segmentasi Subjek/Latar**, **Export ke Video `.mp4` (H.264 + Audio Asli) / `.gif`**, **Live Split Preview**, serta **Pemutar Terminal TrueColor**.
 
-## Cara Pakai
+## Fitur Utama
 
-1. **Instalasi Dependensi**
+1. **Simple Dark UI + Live Preview Real-Time**
+   - Pilih video atau aktifkan **Webcam Live** (termasuk rekam langsung ke `.mp4`).
+   - Mode **Split Preview** untuk membandingkan Video/Webcam Asli vs hasil ASCII secara berdampingan.
+2. **Export Video `.mp4` (H.264 + Audio) & Animasi `.gif`**
+   - Render satu-jalan (*single-pass*) langsung melalui FFmpeg (`libx264` + `yuv420p` + `+faststart`) sehingga kompatibel di Windows Media Player, WhatsApp, Browser, dan media sosial.
+   - Mempertahankan **audio asli video** pada format `.mp4`, atau membuat `.gif` tajam dengan palet adaptif (`palettegen/paletteuse`).
+   - Dilengkapi dialog progres, estimasi sisa waktu (ETA), dan tombol batalkan.
+3. **AI Efek Latar (`selfie_segmenter.tflite` + MediaPipe)**
+   - **Normal (Penuh)**: Seluruh frame diubah menjadi ASCII.
+   - **Fokus Subjek (Hapus BG)**: Latar belakang dibersihkan otomatis sehingga hanya orang/subjek utama yang tampil tajam dalam ASCII.
+   - **Hybrid (BG ASCII)**: Subjek utama tetap tajam seperti video asli sementara seluruh latar belakang berubah menjadi ASCII *real-time* (sangat cocok dipadukan dengan *Matrix Hijau* atau *Retro Amber*).
+4. **Kualitas Visual Tinggi (Auto-HD + Perceptual Density LUT)**
+   - Kalibrasi kepadatan piksel nyata pada font `Consolas`, *CLAHE local contrast*, *unsharp mask*, dan *chromatic normalization* untuk warna RGB yang cerah.
+   - 4 Mode Warna (`Warna Asli RGB`, `Putih Klasik`, `Matrix Hijau`, `Retro Amber`) & 4 Gaya Karakter (`Halus`, `Standar`, `Blok ░▒▓█`, `Minimalis`).
+5. **Mode Terminal Bebas Flicker/Ghosting**
+   - Sinkronisasi waktu real-time (`perf_counter`), auto-fit ukuran terminal, dan kontrol keyboard (`Spasi`, `C`, `S`, `I`, `+/-`, `Q`).
 
-   Pastikan Python 3 sudah terpasang. Install dependensi berikut:
-   
-   ```bash
-   pip install opencv-python
-   ```
+## Instalasi
 
-2. **Siapkan Video**
+```bash
+pip install -r requirements.txt
+```
 
-   Letakkan file video (misal: `CONTOH.mp4`) di folder yang sama dengan script, atau ubah variabel `video_path` di dalam script sesuai lokasi file video kamu.
+## Cara Menjalankan
 
-3. **Jalankan Script**
+### 1. Buka UI Studio (Video, Webcam AI & Export)
 
-   ```bash
-   python video_to_ascii.py
-   ```
+```bash
+python video_to_ascii.py
+```
 
-4. **Tips**
-   - Gunakan video pendek dan kontras tinggi (hitam putih jelas) untuk hasil terbaik.
-   - Tekan `Ctrl+C` untuk menghentikan program kapan saja.
+Atau langsung membuka file video tertentu:
 
-## Penjelasan Singkat
-- Script akan membaca setiap frame video, mengubahnya ke grayscale, lalu mengkonversi tiap pixel menjadi karakter ASCII sesuai tingkat kecerahan.
-- Hasil ASCII akan ditampilkan langsung di terminal, frame demi frame, menyerupai animasi video.
+```bash
+python video_to_ascii.py contoh_video.mp4
+```
 
-## Konfigurasi
-- Ubah variabel `NEW_WIDTH` untuk mengatur lebar output ASCII di terminal.
-- Ubah urutan karakter di `ASCII_CHARS` untuk eksperimen tampilan.
+### 2. Export Langsung via Terminal (Headless CLI)
 
----
+```bash
+# Export ke MP4 (H.264 + audio asli) dengan efek Hybrid Matrix
+python video_to_ascii.py contoh_video.mp4 --export hasil_matrix.mp4 --color matrix --bg hybrid_bg
 
-Script ini cocok untuk demo efek visual, hiburan, atau belajar pemrosesan citra sederhana dengan Python.
+# Export ke GIF animasi dengan tampilan Split View
+python video_to_ascii.py contoh_video.mp4 --export preview.gif --split
+```
+
+### 3. Putar Langsung di Terminal
+
+```bash
+python video_to_ascii.py contoh_video.mp4 --terminal --color rgb --style detail
+```
+
+## Struktur Proyek
+
+- `video_to_ascii.py` — Aplikasi utama (UI Studio, Webcam Live, dialog Export, dan CLI).
+- `ascii_engine.py` — Mesin konversi ASCII vektorisasi NumPy/OpenCV, AI `SubjectSegmenter`, Glyph Atlas renderer, dan pemutar terminal.
+- `exporter.py` — Pipeline ekspor `.mp4` (H.264 + audio muxing), `.gif` adaptif, dan perekam webcam real-time.
+- `selfie_segmenter.tflite` — Model AI TFLite lokal untuk segmentasi subjek/latar belakang.
+- `requirements.txt` — Daftar dependensi Python.
