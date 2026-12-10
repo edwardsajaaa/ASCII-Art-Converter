@@ -1,11 +1,12 @@
-# Video to ASCII — Professional Studio
+# Video & Photo to ASCII — Professional Studio
 
-Aplikasi Python profesional namun tetap simpel untuk mengubah **Video** maupun **Live Webcam** menjadi **ASCII Art** berkualitas tinggi — lengkap dengan **AI Segmentasi Subjek/Latar**, **Export ke Video `.mp4` (H.264 + Audio Asli) / `.gif`**, **Live Split Preview**, serta **Pemutar Terminal TrueColor**.
+Aplikasi Python profesional namun tetap simpel untuk mengubah **Video**, **Foto/Gambar (`.jpg`, `.png`, `.webp`)**, maupun **Live Webcam** menjadi **ASCII Art** berkualitas tinggi — lengkap dengan **Audio Asli Sinkron**, **5 Efek Distorsi Real-Time**, **AI Segmentasi Subjek/Latar**, **Ultra-HD Braille**, **Kalimat Kustom Bergerak**, **Export `.mp4`/`.gif`/`.png`/`.txt`**, serta **Pemutar Terminal TrueColor**.
 
 ## Fitur Utama
 
-1. **Simple Dark UI + Live Preview Real-Time + Audio Asli Sinkron**
-   - Pilih video atau aktifkan **Webcam Live** (termasuk rekam langsung ke `.mp4`).
+1. **Simple Dark UI + Live Preview (Video, Foto & Webcam) + Audio Asli Sinkron**
+   - Satu tombol **Pilih Video / Foto...** mendukung video (`.mp4`, `.mkv`, `.avi`, `.mov`, `.webm`) maupun foto (`.jpg`, `.png`, `.webp`, `.bmp`), serta **Webcam Live**.
+   - **Foto Hidup (*Animated Photo*)**: Foto statis bisa diubah jadi gambar ASCII tajam (`.png` / `.txt`) ATAU dibuat bergerak menjadi **`.gif` / `.mp4`** memakai **Kalimat Kustom Bergerak** maupun efek **Glitch / Wave / CRT**!
    - **Putar dengan Audio Asli**: Suara asli video ikut diputar secara sinkron di UI maupun Terminal, lengkap dengan tombol **🔊 Audio / 🔇 Bisu**, slider volume, dan sinkronisasi saat *seek/pause/loop*.
    - Mode **Split Preview** untuk membandingkan Video/Webcam Asli vs hasil ASCII secara berdampingan.
 2. **5 Efek Distorsi Real-Time (Preview, Webcam, Terminal & Export)**
@@ -55,6 +56,13 @@ python video_to_ascii.py contoh_video.mp4
 ```bash
 # Export ke MP4 Ultra-HD Braille (resolusi 2x4 sub-piksel)
 python video_to_ascii.py contoh_video.mp4 --export hasil_braille.mp4 --style braille --width 240 --color rgb
+
+# Export foto ke PNG resolusi tinggi (Ultra-HD Braille) atau teks ASCII (.txt)
+python video_to_ascii.py foto.jpg --export foto_ascii.png --style braille --width 240 --color rgb
+python video_to_ascii.py foto.jpg --export foto_ascii.txt --style detail --width 160
+
+# Export foto menjadi GIF animasi dengan Kalimat Kustom Hujan Matrix!
+python video_to_ascii.py foto.jpg --export foto_matrix.gif --style kalimat --text "HELLO WORLD - " --text-motion rain_down --color matrix
 
 # Export ke MP4 dengan efek Glitch Cyberpunk + Ultra-HD Braille + audio asli
 python video_to_ascii.py contoh_video.mp4 --export hasil_glitch.mp4 --style braille --width 220 --distortion glitch --dist-strength 0.7

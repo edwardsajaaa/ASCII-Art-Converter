@@ -16,8 +16,9 @@ from typing import Callable, Optional
 import cv2
 import imageio_ffmpeg
 import numpy as np
+from PIL import Image
 
-from ascii_engine import AsciiConfig, AsciiConverter, SubjectSegmenter
+from ascii_engine import AsciiConfig, AsciiConverter, SubjectSegmenter, load_image_bgr
 
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
@@ -312,6 +313,194 @@ def export_video_ascii(
 
 class _ExportCancelled(Exception):
     pass
+
+
+def export_image_ascii(
+    source_image_path: str,
+    config: AsciiConfig,
+    options: ExportOptions,
+    duration_sec: float = 4.0,
+    fps: float = 20.0,
+    progress_callback: Optional[Callable[[int, int, float], None]] = None,
+    cancel_event: Optional[threading.Event] = None,
+) -> ExportResult:
+    """
+    Export file foto menjadi:
+    - Gambar resolusi tinggi (.png / .jpg / .webp)
+    - Teks ASCII/Braille/Kalimat murni (.txt)
+    - Animasi 4 detik (.gif / .mp4 H.264) untuk foto dengan Kalimat bergerak atau Efek Distorsi!
+    """
+    t0 = time.perf_counter()
+    photo_bgr = load_image_bgr(source_image_path)
+    if photo_bgr is None:
+        return ExportResult(False, options.output_path, error="Tidak dapat membaca file foto sumber.")
+
+    export_cfg = replace(config)
+    converter = AsciiConverter(font_size=14)
+    segmenter: Optional[SubjectSegmenter] = None
+
+    if export_cfg.bg_mode in ("subject_only", "hybrid_bg"):
+        segmenter = SubjectSegmenter()
+        if not segmenter.load():
+            return ExportResult(
+                False,
+                options.output_path,
+                error=f"Gagal memuat model AI segmentasi: {segmenter.load_error}",
+            )
+
+    ext = os.path.splitext(options.output_path)[1].lower()
+    os.makedirs(os.path.dirname(os.path.abspath(options.output_path)), exist_ok=True)
+
+    proc: Optional[subprocess.Popen] = None
+    stderr_lines: list[str] = []
+    stderr_thread: Optional[threading.Thread] = None
+    frames_written = 0
+
+    try:
+        # 1. Export Statis (.txt / .png / .jpg / .webp)
+        if ext in (".txt", ".png", ".jpg", ".jpeg", ".webp", ".bmp"):
+            composed, grid = converter.render_composed_frame(photo_bgr, export_cfg, segmenter=segmenter, t_sec=0.0)
+            if ext == ".txt":
+                txt = converter.frame_to_text(grid, export_cfg)
+                with open(options.output_path, "w", encoding="utf-8") as f:
+                    f.write(txt)
+            else:
+                if options.split_view:
+                    composed = _compose_split_export(photo_bgr, composed, grid.shape)
+                Image.fromarray(composed).save(options.output_path)
+
+            if progress_callback:
+                progress_callback(1, 1, 0.0)
+            size_b = os.path.getsize(options.output_path) if os.path.exists(options.output_path) else 0
+            return ExportResult(
+                success=True,
+                output_path=options.output_path,
+                frames_written=1,
+                elapsed_sec=time.perf_counter() - t0,
+                file_size_bytes=size_b,
+            )
+
+        # 2. Export Foto Animasi (.gif / .mp4) — untuk efek Kalimat bergerak / Distorsi pada foto!
+        is_gif = ext == ".gif"
+        eff_fps = min(options.gif_fps, fps) if is_gif else fps
+        total_frames = max(10, int(round(duration_sec * eff_fps)))
+
+        first_composed, first_grid = converter.render_composed_frame(
+            photo_bgr, export_cfg, segmenter=segmenter, t_sec=0.0
+        )
+        if options.split_view:
+            first_composed = _compose_split_export(photo_bgr, first_composed, first_grid.shape)
+        first_composed = _ensure_even_rgb(first_composed)
+        out_h, out_w = first_composed.shape[:2]
+
+        ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+        if is_gif:
+            vf = (
+                f"scale='min({options.gif_max_width},iw)':-1:flags=lanczos,"
+                f"split[s0][s1];"
+                f"[s0]palettegen=max_colors=128:stats_mode=diff[p];"
+                f"[s1][p]paletteuse=dither=bayer:bayer_scale=3"
+            )
+            cmd = [
+                ffmpeg_exe, "-y",
+                "-f", "rawvideo", "-vcodec", "rawvideo",
+                "-pix_fmt", "rgb24", "-s", f"{out_w}x{out_h}", "-r", f"{eff_fps:.4f}",
+                "-i", "pipe:0",
+                "-vf", vf, "-loop", "0",
+                options.output_path,
+            ]
+        else:
+            cmd = [
+                ffmpeg_exe, "-y",
+                "-f", "rawvideo", "-vcodec", "rawvideo",
+                "-pix_fmt", "rgb24", "-s", f"{out_w}x{out_h}", "-r", f"{eff_fps:.4f}",
+                "-i", "pipe:0",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                "-crf", str(options.crf), "-preset", "fast",
+                "-movflags", "+faststart",
+                options.output_path,
+            ]
+
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            creationflags=CREATE_NO_WINDOW,
+        )
+        stderr_thread = threading.Thread(target=_drain_stderr, args=(proc.stderr, stderr_lines), daemon=True)
+        stderr_thread.start()
+
+        assert proc.stdin is not None
+        for i in range(total_frames):
+            if cancel_event is not None and cancel_event.is_set():
+                raise _ExportCancelled()
+
+            if i == 0:
+                frame_rgb = first_composed
+            else:
+                composed, grid = converter.render_composed_frame(
+                    photo_bgr, export_cfg, segmenter=segmenter, t_sec=i / eff_fps
+                )
+                if options.split_view:
+                    composed = _compose_split_export(photo_bgr, composed, grid.shape)
+                frame_rgb = _ensure_even_rgb(composed)
+                if frame_rgb.shape[1] != out_w or frame_rgb.shape[0] != out_h:
+                    frame_rgb = cv2.resize(frame_rgb, (out_w, out_h), interpolation=cv2.INTER_AREA)
+
+            proc.stdin.write(frame_rgb.tobytes())
+            frames_written += 1
+
+            if progress_callback and (frames_written % 2 == 0 or frames_written == total_frames):
+                elapsed = max(0.01, time.perf_counter() - t0)
+                eta = max(0.0, (total_frames - frames_written) / max(0.1, frames_written / elapsed))
+                progress_callback(frames_written, total_frames, eta)
+
+        proc.stdin.close()
+        rc = proc.wait()
+        if stderr_thread:
+            stderr_thread.join(timeout=2.0)
+
+        if rc != 0:
+            err_tail = "\n".join(stderr_lines[-5:]) if stderr_lines else f"FFmpeg exit code {rc}"
+            return ExportResult(False, options.output_path, frames_written=frames_written, error=err_tail)
+
+        size_b = os.path.getsize(options.output_path) if os.path.exists(options.output_path) else 0
+        return ExportResult(
+            success=True,
+            output_path=options.output_path,
+            frames_written=frames_written,
+            elapsed_sec=time.perf_counter() - t0,
+            file_size_bytes=size_b,
+        )
+
+    except _ExportCancelled:
+        if proc is not None:
+            try:
+                if proc.stdin:
+                    proc.stdin.close()
+                proc.terminate()
+                proc.wait(timeout=3.0)
+            except Exception:
+                pass
+        if os.path.exists(options.output_path):
+            try:
+                os.remove(options.output_path)
+            except OSError:
+                pass
+        return ExportResult(False, options.output_path, frames_written=frames_written, cancelled=True)
+
+    except Exception as exc:
+        if proc is not None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        return ExportResult(False, options.output_path, frames_written=frames_written, error=str(exc))
+
+    finally:
+        if segmenter is not None:
+            segmenter.close()
 
 
 class LiveWebcamRecorder:

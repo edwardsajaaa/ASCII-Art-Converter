@@ -43,10 +43,12 @@ from ascii_engine import (
     AsciiConverter,
     SubjectSegmenter,
     generate_demo_frame,
+    is_image_file,
+    load_image_bgr,
     play_video_terminal,
 )
 from audio_player import VideoAudioPlayer
-from exporter import ExportOptions, ExportResult, LiveWebcamRecorder, export_video_ascii
+from exporter import ExportOptions, ExportResult, LiveWebcamRecorder, export_image_ascii, export_video_ascii
 
 
 def _enable_dpi_awareness() -> None:
@@ -77,9 +79,11 @@ class ExportDialog(tk.Toplevel):
         source_video: str,
         config: AsciiConfig,
         default_split: bool,
+        is_image: bool = False,
     ):
         super().__init__(parent)
-        self.title("Export Video ASCII")
+        self.is_image = is_image
+        self.title("Export Foto ASCII" if is_image else "Export Video ASCII")
         self.resizable(False, False)
         self.configure(bg="#131720")
         self.transient(parent)
@@ -109,7 +113,11 @@ class ExportDialog(tk.Toplevel):
         wrap = ttk.Frame(self, style="Card.TFrame", padding=18)
         wrap.pack(fill=tk.BOTH, expand=True, padx=12, pady=12)
 
-        ttk.Label(wrap, text="Export Hasil ke Video / GIF", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(
+            wrap,
+            text="Export Foto ke PNG / TXT / Animasi" if self.is_image else "Export Hasil ke Video / GIF",
+            style="Title.TLabel",
+        ).pack(anchor="w")
 
         color_lbl = COLOR_MODES[self.config.color_mode][0]
         style_lbl = CHARSET_PRESETS[self.config.charset_key][0]
@@ -127,32 +135,46 @@ class ExportDialog(tk.Toplevel):
         fmt_row.pack(fill=tk.X, pady=(0, 10))
         ttk.Label(fmt_row, text="Format Output:", style="Ctrl.TLabel").pack(side=tk.LEFT, padx=(0, 10))
 
-        self.var_fmt = tk.StringVar(value="MP4 Video (H.264 + Audio)")
+        fmt_values = (
+            [
+                "Gambar PNG Resolusi Tinggi (.png)",
+                "Teks ASCII Murni (.txt)",
+                "Animasi GIF 4 Detik (.gif)",
+                "Video MP4 4 Detik (.mp4)",
+            ]
+            if self.is_image
+            else [
+                "MP4 Video (H.264 + Audio)",
+                "GIF Animasi (15 FPS Web-Ready)",
+            ]
+        )
+        self.var_fmt = tk.StringVar(value=fmt_values[0])
         self.cb_fmt = ttk.Combobox(
             fmt_row,
             textvariable=self.var_fmt,
-            values=["MP4 Video (H.264 + Audio)", "GIF Animasi (15 FPS Web-Ready)"],
+            values=fmt_values,
             state="readonly",
             style="Dark.TCombobox",
-            width=32,
+            width=34,
         )
         self.cb_fmt.pack(side=tk.LEFT, fill=tk.X, expand=True)
         self.cb_fmt.bind("<<ComboboxSelected>>", self._on_fmt_change)
 
         # Opsi Checkbox
-        self.var_audio = tk.BooleanVar(value=True)
+        self.var_audio = tk.BooleanVar(value=not self.is_image)
         self.chk_audio = ttk.Checkbutton(
             wrap,
             text="Sertakan audio asli dari video sumber (khusus MP4)",
             variable=self.var_audio,
             style="Dark.TCheckbutton",
         )
-        self.chk_audio.pack(anchor="w", pady=(0, 4))
+        if not self.is_image:
+            self.chk_audio.pack(anchor="w", pady=(0, 4))
 
         self.var_split = tk.BooleanVar(value=default_split)
         self.chk_split = ttk.Checkbutton(
             wrap,
-            text="Export tampilan Split View (Video Asli vs ASCII)",
+            text="Export tampilan Split View (Asli vs ASCII)",
             variable=self.var_split,
             style="Dark.TCheckbutton",
         )
@@ -198,7 +220,16 @@ class ExportDialog(tk.Toplevel):
         self.btn_start.pack(side=tk.RIGHT, padx=(0, 8))
 
     def _on_fmt_change(self, _event: Optional[tk.Event] = None) -> None:
-        is_gif = "GIF" in self.var_fmt.get()
+        fmt = self.var_fmt.get()
+        if self.is_image:
+            if ".txt" in fmt:
+                self.var_split.set(False)
+                self.chk_split.configure(state=tk.DISABLED)
+            else:
+                self.chk_split.configure(state=tk.NORMAL)
+            return
+
+        is_gif = "GIF" in fmt
         if is_gif:
             self.var_audio.set(False)
             self.chk_audio.configure(state=tk.DISABLED)
@@ -209,10 +240,17 @@ class ExportDialog(tk.Toplevel):
     def _start_export(self) -> None:
         if self.is_running:
             return
-        is_gif = "GIF" in self.var_fmt.get()
+        fmt = self.var_fmt.get()
         base = os.path.splitext(os.path.basename(self.source_video))[0]
-        ext = ".gif" if is_gif else ".mp4"
-        filetypes = [("Animasi GIF (*.gif)", "*.gif")] if is_gif else [("Video MP4 H.264 (*.mp4)", "*.mp4")]
+
+        if ".png" in fmt:
+            ext, filetypes = ".png", [("Gambar PNG (*.png)", "*.png")]
+        elif ".txt" in fmt:
+            ext, filetypes = ".txt", [("Teks ASCII (*.txt)", "*.txt")]
+        elif "GIF" in fmt:
+            ext, filetypes = ".gif", [("Animasi GIF (*.gif)", "*.gif")]
+        else:
+            ext, filetypes = ".mp4", [("Video MP4 H.264 (*.mp4)", "*.mp4")]
 
         out_path = filedialog.asksaveasfilename(
             parent=self,
@@ -231,25 +269,36 @@ class ExportDialog(tk.Toplevel):
         self.lbl_progress.configure(text="Memulai proses rendering...")
         self.btn_start.configure(state=tk.DISABLED)
         self.cb_fmt.configure(state=tk.DISABLED)
-        self.chk_audio.configure(state=tk.DISABLED)
+        if not self.is_image:
+            self.chk_audio.configure(state=tk.DISABLED)
         self.chk_split.configure(state=tk.DISABLED)
         self.btn_open_dir.pack_forget()
         self.btn_cancel.configure(text="Batalkan")
 
         opts = ExportOptions(
             output_path=out_path,
-            include_audio=bool(self.var_audio.get()) and not is_gif,
+            include_audio=(not self.is_image) and bool(self.var_audio.get()) and ext == ".mp4",
             split_view=bool(self.var_split.get()),
         )
 
         def worker() -> None:
-            result = export_video_ascii(
-                source_video_path=self.source_video,
-                config=self.config,
-                options=opts,
-                progress_callback=lambda cur, tot, eta: self.after(0, self._update_progress, cur, tot, eta),
-                cancel_event=self.cancel_event,
-            )
+            cb = lambda cur, tot, eta: self.after(0, self._update_progress, cur, tot, eta)
+            if self.is_image:
+                result = export_image_ascii(
+                    source_image_path=self.source_video,
+                    config=self.config,
+                    options=opts,
+                    progress_callback=cb,
+                    cancel_event=self.cancel_event,
+                )
+            else:
+                result = export_video_ascii(
+                    source_video_path=self.source_video,
+                    config=self.config,
+                    options=opts,
+                    progress_callback=cb,
+                    cancel_event=self.cancel_event,
+                )
             self.after(0, self._on_export_done, result)
 
         threading.Thread(target=worker, daemon=True).start()
@@ -333,10 +382,11 @@ class VideoToAsciiApp:
         self._segmenter_loading = False
         self.audio_player = VideoAudioPlayer(loop=True)
 
-        # State Video & Webcam
+        # State Video, Foto & Webcam
         self.video_path: Optional[str] = None
         self.cap: Optional[cv2.VideoCapture] = None
         self.is_webcam: bool = False
+        self.is_image: bool = False
         self.webcam_recorder = LiveWebcamRecorder()
 
         self.fps: float = 30.0
@@ -371,7 +421,7 @@ class VideoToAsciiApp:
             self._ensure_segmenter_async()
 
         if initial_video and os.path.exists(initial_video):
-            self.load_video(initial_video)
+            self.load_media(initial_video)
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._tick()
@@ -522,7 +572,7 @@ class VideoToAsciiApp:
         ttk.Label(title_box, text="ASCII Studio", style="Title.TLabel").pack(side=tk.LEFT)
         self.lbl_source = ttk.Label(
             title_box,
-            text="  •  Mode Demo Live (Pilih video atau aktifkan Webcam)",
+            text="  •  Mode Demo Live (Pilih Video/Foto atau aktifkan Webcam)",
             style="File.TLabel",
         )
         self.lbl_source.pack(side=tk.LEFT, padx=(4, 0))
@@ -532,7 +582,7 @@ class VideoToAsciiApp:
 
         ttk.Button(
             btn_box,
-            text="Pilih Video...",
+            text="Pilih Video / Foto...",
             style="Accent.TButton",
             command=self.choose_video,
         ).pack(side=tk.LEFT, padx=(0, 6))
@@ -882,20 +932,60 @@ class VideoToAsciiApp:
             self.cap.release()
             self.cap = None
         self.is_webcam = False
+        self.is_image = False
         self.btn_webcam.configure(text="Webcam Live", style="Secondary.TButton")
-        self.btn_export.configure(text="Export Video", style="Secondary.TButton")
+        self.btn_export.configure(text="Export", style="Secondary.TButton")
         self.scale_seek.configure(state=tk.NORMAL)
 
     def choose_video(self) -> None:
         path = filedialog.askopenfilename(
-            title="Pilih File Video",
+            title="Pilih File Video atau Foto",
             filetypes=[
+                ("Video & Foto", "*.mp4 *.mkv *.avi *.mov *.webm *.wmv *.m4v *.jpg *.jpeg *.png *.webp *.bmp"),
+                ("File Foto / Gambar", "*.jpg *.jpeg *.png *.webp *.bmp *.tiff"),
                 ("File Video", "*.mp4 *.mkv *.avi *.mov *.webm *.wmv *.m4v"),
                 ("Semua File", "*.*"),
             ],
         )
         if path:
+            self.load_media(path)
+
+    def load_media(self, path: str) -> None:
+        if is_image_file(path):
+            self.load_image(path)
+        else:
             self.load_video(path)
+
+    def load_image(self, path: str) -> None:
+        img_bgr = load_image_bgr(path)
+        if img_bgr is None:
+            messagebox.showerror("Gagal Membuka Foto", f"Tidak bisa membaca file gambar:\n{path}")
+            return
+
+        self._release_capture()
+        self.segmenter.reset()
+
+        self.video_path = path
+        self.is_image = True
+        self.is_webcam = False
+        self.fps = 24.0
+        self.total_frames = 0
+        self.current_frame_idx = 0
+        self.current_frame_bgr = img_bgr
+        self.demo_start_time = time.perf_counter()
+
+        h, w = img_bgr.shape[:2]
+        name = os.path.basename(path)
+        self.lbl_source.configure(text=f"  •  {name} ({w}x{h} • FOTO)")
+        self.btn_export.configure(text="Export Foto", style="Secondary.TButton")
+        self.scale_seek.configure(state=tk.DISABLED)
+        self.var_seek.set(0.0)
+        self.btn_mute.configure(text="🔇 Mode Foto", state=tk.DISABLED)
+
+        self.is_playing = True
+        self.btn_play.configure(text="⏸ Jeda")
+        self.next_frame_due = time.perf_counter()
+        self._render_current_frame()
 
     def load_video(self, path: str) -> None:
         new_cap = cv2.VideoCapture(path)
@@ -1043,6 +1133,7 @@ class VideoToAsciiApp:
             source_video=self.video_path,
             config=self.config,
             default_split=bool(self.var_split.get()),
+            is_image=self.is_image,
         )
         self.root.wait_window(dlg)
 
@@ -1312,7 +1403,11 @@ class VideoToAsciiApp:
             left_img = self._fit_to_box(orig_rgb, half_w, avail_h)
             right_img = self._fit_to_box(composed_rgb, half_w, avail_h)
 
-            left_lbl = "WEBCAM ASLI" if self.is_webcam else "VIDEO ASLI"
+            left_lbl = (
+                "WEBCAM ASLI"
+                if self.is_webcam
+                else ("FOTO ASLI" if self.is_image else "VIDEO ASLI")
+            )
             if self.config.bg_mode == "hybrid_bg":
                 right_lbl = f"HYBRID BG ({idx_grid.shape[1]}x{idx_grid.shape[0]})"
             elif self.config.charset_key == "braille":
@@ -1352,6 +1447,8 @@ class VideoToAsciiApp:
         if self.is_webcam:
             rec_tag = f"  •  ● REC {self.webcam_recorder.frames_written}f" if self.webcam_recorder.is_recording else ""
             self.lbl_stats.configure(text=f"LIVE WEBCAM  •  {res_info}{rec_tag}")
+        elif self.is_image:
+            self.lbl_stats.configure(text=f"MODE FOTO  •  {res_info}")
         elif self.cap is not None and self.total_frames > 0:
             cur_s = int(self.current_frame_idx / self.fps)
             tot_s = int(self.total_frames / self.fps)
@@ -1371,6 +1468,14 @@ class VideoToAsciiApp:
                     if ret:
                         # Mirror horizontal agar natural seperti cermin
                         self.current_frame_bgr = cv2.flip(frame, 1)
+                        self._render_current_frame()
+                elif self.is_image and self.current_frame_bgr is not None:
+                    # Render ulang hanya saat ada efek bergerak (Kalimat bergerak / Distorsi animasi) agar hemat CPU
+                    is_animated_photo = (
+                        (self.config.charset_key == "kalimat" and self.config.text_motion != "static")
+                        or self.config.distortion_mode in ("glitch", "wave", "crt", "swirl")
+                    )
+                    if is_animated_photo:
                         self._render_current_frame()
                 elif self.cap is not None:
                     behind = int((now - self.next_frame_due) / frame_interval)
@@ -1483,7 +1588,10 @@ def main() -> None:
             include_audio=not args.no_audio,
             split_view=args.split,
         )
-        res = export_video_ascii(args.video, cfg, opts, progress_callback=cli_progress)
+        if is_image_file(args.video):
+            res = export_image_ascii(args.video, cfg, opts, progress_callback=cli_progress)
+        else:
+            res = export_video_ascii(args.video, cfg, opts, progress_callback=cli_progress)
         print()
         if res.success:
             print(

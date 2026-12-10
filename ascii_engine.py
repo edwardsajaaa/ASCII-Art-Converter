@@ -101,6 +101,26 @@ TEXT_MOTION_MODES: Dict[str, str] = {
     "static": "Diam (Statis)",
 }
 
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tiff", ".tif"}
+
+
+def is_image_file(path: str) -> bool:
+    return os.path.splitext(path)[1].lower() in IMAGE_EXTENSIONS
+
+
+def load_image_bgr(path: str) -> Optional[np.ndarray]:
+    """Baca file gambar/foto secara aman untuk path Unicode di Windows (mengembalikan BGR uint8)."""
+    if not os.path.exists(path):
+        return None
+    try:
+        raw = np.fromfile(path, dtype=np.uint8)
+        if raw.size == 0:
+            return None
+        img = cv2.imdecode(raw, cv2.IMREAD_COLOR)
+        return img
+    except Exception:
+        return None
+
 
 @dataclass
 class AsciiConfig:
@@ -912,20 +932,89 @@ def play_video_terminal(
     play_audio: bool = True,
 ) -> None:
     """
-    Putar video dalam mode ASCII langsung di Terminal dengan audio asli sinkron,
-    sinkronisasi FPS akurat, auto-fit ukuran terminal, AI segmentasi, & distorsi live.
+    Putar video atau tampilkan foto dalam mode ASCII langsung di Terminal dengan
+    audio asli sinkron, auto-fit ukuran terminal, AI segmentasi, & distorsi live.
     """
     if not os.path.exists(video_path):
-        print(f"Error: File video tidak ditemukan -> {video_path}")
+        print(f"Error: File tidak ditemukan -> {video_path}")
+        return
+
+    cfg = replace(config) if config is not None else AsciiConfig()
+    converter = AsciiConverter(font_size=14)
+
+    # Mode Foto di Terminal (mendukung animasi Kalimat bergerak & distorsi live)
+    if is_image_file(video_path):
+        photo_bgr = load_image_bgr(video_path)
+        if photo_bgr is None:
+            print(f"Error: Tidak dapat membaca file foto -> {video_path}")
+            return
+
+        segmenter: Optional[SubjectSegmenter] = None
+        if cfg.bg_mode == "subject_only":
+            print("Memuat model AI segmentasi subjek...")
+            segmenter = SubjectSegmenter()
+            if not segmenter.load():
+                segmenter = None
+
+        _enable_windows_ansi()
+        charset_keys = list(CHARSET_PRESETS.keys())
+        color_keys = list(COLOR_MODES.keys())
+        dist_keys = list(DISTORTION_MODES.keys())
+        fg_mask = segmenter.get_mask(photo_bgr, out_size=(256, 256)) if segmenter is not None else None
+
+        sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[2J")
+        sys.stdout.flush()
+        t0 = time.perf_counter()
+        try:
+            while True:
+                key = _poll_terminal_key()
+                if key == "q":
+                    break
+                elif key == "d":
+                    cur = dist_keys.index(cfg.distortion_mode) if cfg.distortion_mode in dist_keys else 0
+                    cfg.distortion_mode = dist_keys[(cur + 1) % len(dist_keys)]
+                elif key == "c":
+                    cur = color_keys.index(cfg.color_mode) if cfg.color_mode in color_keys else 0
+                    cfg.color_mode = color_keys[(cur + 1) % len(color_keys)]
+                elif key == "s":
+                    cur = charset_keys.index(cfg.charset_key) if cfg.charset_key in charset_keys else 0
+                    cfg.charset_key = charset_keys[(cur + 1) % len(charset_keys)]
+                elif key == "i":
+                    cfg.invert = not cfg.invert
+                elif key in ("+", "="):
+                    cfg.contrast = min(2.5, round(cfg.contrast + 0.1, 2))
+                elif key == "-":
+                    cfg.contrast = max(0.5, round(cfg.contrast - 0.1, 2))
+
+                term_size = shutil.get_terminal_size((120, 40))
+                max_cols = max(20, term_size.columns - 1)
+                max_rows = max(6, term_size.lines - 2)
+                render_cfg = replace(cfg, width=max_cols)
+                idx_grid, rgb_small = converter.process_frame(
+                    photo_bgr, render_cfg, max_rows=max_rows, fg_mask=fg_mask, t_sec=time.perf_counter() - t0
+                )
+                ansi_art = converter.frame_to_ansi(idx_grid, rgb_small, render_cfg)
+                hud = (
+                    f" FOTO: {os.path.basename(video_path)} | {idx_grid.shape[1]}x{idx_grid.shape[0]}"
+                    f" | {COLOR_MODES[cfg.color_mode][0]} | {CHARSET_PRESETS[cfg.charset_key][0]}"
+                    f" | [D] Distorsi [C] Warna [S] Karakter [I] Invert [Q] Keluar"
+                )[:max_cols].ljust(max_cols)
+                sys.stdout.write(f"\x1b[H{ansi_art}\n\x1b[48;2;24;28;38m\x1b[38;2;200;210;225m{hud}\x1b[0m")
+                sys.stdout.flush()
+                time.sleep(0.05)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            if segmenter is not None:
+                segmenter.close()
+            sys.stdout.write("\x1b[0m\x1b[?25h\x1b[?1049l")
+            sys.stdout.flush()
         return
 
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened():
         print(f"Error: Tidak dapat membuka file video -> {video_path}")
         return
-
-    cfg = replace(config) if config is not None else AsciiConfig()
-    converter = AsciiConverter(font_size=14)
     segmenter: Optional[SubjectSegmenter] = None
     if cfg.bg_mode == "subject_only":
         print("Memuat model AI segmentasi subjek...")
