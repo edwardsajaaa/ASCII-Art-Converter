@@ -108,8 +108,8 @@ def is_image_file(path: str) -> bool:
     return os.path.splitext(path)[1].lower() in IMAGE_EXTENSIONS
 
 
-def load_image_bgr(path: str) -> Optional[np.ndarray]:
-    """Baca file gambar/foto secara aman untuk path Unicode di Windows (mengembalikan BGR uint8)."""
+def load_image_bgr(path: str, max_dim: int = 1920) -> Optional[np.ndarray]:
+    """Baca foto aman-Unicode & batasi dimensi ekstrem (misal 24MP -> 1920px) agar RAM tetap ringan."""
     if not os.path.exists(path):
         return None
     try:
@@ -117,6 +117,17 @@ def load_image_bgr(path: str) -> Optional[np.ndarray]:
         if raw.size == 0:
             return None
         img = cv2.imdecode(raw, cv2.IMREAD_COLOR)
+        if img is None:
+            return None
+        h, w = img.shape[:2]
+        longest = max(h, w)
+        if max_dim > 0 and longest > max_dim:
+            scale = max_dim / float(longest)
+            img = cv2.resize(
+                img,
+                (max(2, int(round(w * scale))), max(2, int(round(h * scale)))),
+                interpolation=cv2.INTER_AREA,
+            )
         return img
     except Exception:
         return None
@@ -390,30 +401,27 @@ class GlyphPack:
         ]
         radius = max(2, int(round(min(sw / 4.2, sh / 8.2))))
 
-        # Pre-render 8 layer titik tunggal lalu komposisikan 256 pola dengan bitwise/max super cepat
-        single_dots = []
-        for cx, cy in dot_coords:
+        # Pre-render 8 layer titik tunggal lalu komposisikan 256 pola secara vektorisasi (tanpa 256 loop)
+        single_dots = np.empty((8, gh, gw), dtype=np.uint8)
+        for bit, (cx, cy) in enumerate(dot_coords):
             canvas = np.zeros((sh, sw), dtype=np.uint8)
             cv2.circle(canvas, (cx, cy), radius, 255, -1, cv2.LINE_AA)
-            single_dots.append(cv2.resize(canvas, (gw, gh), interpolation=cv2.INTER_AREA))
+            single_dots[bit] = cv2.resize(canvas, (gw, gh), interpolation=cv2.INTER_AREA)
 
-        atlas = np.zeros((256, gh, gw), dtype=np.uint8)
-        for mask_val in range(1, 256):
-            acc = np.zeros((gh, gw), dtype=np.uint8)
-            for bit in range(8):
-                if mask_val & (1 << bit):
-                    acc = np.maximum(acc, single_dots[bit])
-            atlas[mask_val] = acc
+        masks = np.arange(256, dtype=np.uint16)[:, None]
+        bit_flags = ((masks >> np.arange(8, dtype=np.uint16)[None, :]) & 1).astype(np.uint8)  # (256, 8)
+        # (256, 8, 1, 1) * (1, 8, gh, gw) -> max sepanjang axis 1
+        atlas = (bit_flags[:, :, None, None] * single_dots[None, :, :, :]).max(axis=1)
         return atlas
 
 
 class _FontTier:
-    """Satu tingkat ukuran font (misal 14pt standar atau 10pt untuk resolusi ultra-tinggi >210 kol)."""
+    """Satu tingkat ukuran font dengan lazy-loading GlyphPack agar startup instan & hemat RAM."""
 
     def __init__(self, font_size: int):
         self.font_size = font_size
         self.font = _load_monospace_font(font_size, bold=False)
-        self.font_bold = _load_monospace_font(font_size, bold=True)
+        self._font_bold: Optional[ImageFont.FreeTypeFont | ImageFont.ImageFont] = None
         if hasattr(self.font, "getmetrics"):
             ascent, descent = self.font.getmetrics()
             gh = max(9, ascent + descent)
@@ -425,83 +433,121 @@ class _FontTier:
         self.gh = gh
         self.char_aspect = gw / float(gh)
         self.packs: Dict[str, GlyphPack] = {}
-        for key, (_label, chars) in CHARSET_PRESETS.items():
+
+    def get_pack(self, key: str) -> GlyphPack:
+        if key not in CHARSET_PRESETS:
+            key = "detail"
+        pack = self.packs.get(key)
+        if pack is None:
+            _label, chars = CHARSET_PRESETS[key]
             mode = key if key in ("blok", "braille", "kalimat") else "ascii"
-            use_font = self.font_bold if mode == "kalimat" else self.font
-            self.packs[key] = GlyphPack(raw_chars=chars, font=use_font, gw=self.gw, gh=self.gh, mode=mode)
+            if mode == "kalimat":
+                if self._font_bold is None:
+                    self._font_bold = _load_monospace_font(self.font_size, bold=True)
+                use_font = self._font_bold
+            else:
+                use_font = self.font
+            pack = GlyphPack(raw_chars=chars, font=use_font, gw=self.gw, gh=self.gh, mode=mode)
+            self.packs[key] = pack
+        return pack
 
 
 class DistortionEngine:
     """
-    Mesin efek distorsi real-time cepat (<1.5ms/frame) memakai OpenCV SIMD `remap` + cache peta koordinat.
-    Mendukung Glitch Cyberpunk, Wave, CRT/VHS Retro, Fisheye, dan Spiral.
+    Mesin efek distorsi real-time ultra-cepat (<2ms) dengan buffer reusable,
+    wave 1D separabel, polar basis swirl precomputed, dan in-place RGB split.
     """
 
     def __init__(self) -> None:
-        self._cache_key: Optional[Tuple[int, int, str, int]] = None
-        self._map_x: Optional[np.ndarray] = None
-        self._map_y: Optional[np.ndarray] = None
+        self._static_key: Optional[Tuple[int, int, str, int]] = None
+        self._static_mx: Optional[np.ndarray] = None
+        self._static_my: Optional[np.ndarray] = None
+
+        self._wave_shape: Optional[Tuple[int, int]] = None
+        self._wave_x_base: Optional[np.ndarray] = None
+        self._wave_y_base: Optional[np.ndarray] = None
+        self._wave_x_norm: Optional[np.ndarray] = None
+        self._wave_y_norm: Optional[np.ndarray] = None
+        self._wave_mx: Optional[np.ndarray] = None
+        self._wave_my: Optional[np.ndarray] = None
+
+        self._swirl_shape: Optional[Tuple[int, int]] = None
+        self._swirl_nx: Optional[np.ndarray] = None
+        self._swirl_ny: Optional[np.ndarray] = None
+        self._swirl_decay: Optional[np.ndarray] = None
+        self._swirl_mx: Optional[np.ndarray] = None
+        self._swirl_my: Optional[np.ndarray] = None
+
+    @staticmethod
+    def _rgb_split_inplace(src: np.ndarray, out: np.ndarray, shift: int) -> None:
+        """Geser kanal R kanan & B kiri langsung tanpa alokasi cv2.split/cv2.merge."""
+        if shift <= 0 or shift >= src.shape[1]:
+            np.copyto(out, src)
+            return
+        # Kanal G tetap
+        out[:, :, 1] = src[:, :, 1]
+        # Kanal R (index 2) geser kanan +shift
+        out[:, shift:, 2] = src[:, :-shift, 2]
+        out[:, :shift, 2] = src[:, -shift:, 2]
+        # Kanal B (index 0) geser kiri -shift
+        out[:, :-shift, 0] = src[:, shift:, 0]
+        out[:, -shift:, 0] = src[:, :shift, 0]
 
     def _get_static_maps(self, h: int, w: int, mode: str, strength: float) -> Tuple[np.ndarray, np.ndarray]:
         q_str = int(round(strength * 20))
         key = (h, w, mode, q_str)
-        if self._cache_key == key and self._map_x is not None and self._map_y is not None:
-            return self._map_x, self._map_y
+        if self._static_key == key and self._static_mx is not None and self._static_my is not None:
+            return self._static_mx, self._static_my
 
         y, x = np.mgrid[0:h, 0:w].astype(np.float32)
         cx, cy = (w - 1) * 0.5, (h - 1) * 0.5
         nx = (x - cx) / max(1.0, cx)
         ny = (y - cy) / max(1.0, cy)
-        r = np.sqrt(nx * nx + ny * ny)
+        r2 = nx * nx + ny * ny
         s = float(np.clip(strength, 0.05, 1.0))
 
         if mode == "crt":
-            # Distorsi barrel layar tabung CRT melengkung
-            k = 0.28 * s
-            factor = 1.0 + k * (r * r)
+            factor = 1.0 + (0.28 * s) * r2
             map_x = cx + nx * factor * cx
             map_y = cy + ny * factor * cy
-        elif mode == "fisheye":
-            # Efek lensa cembung fisheye di tengah layar
+        else:  # fisheye
+            r = np.sqrt(r2)
             power = 1.0 + 1.05 * s
             safe_r = np.maximum(r, 1e-6)
-            new_r = np.power(safe_r, power)
-            scale = np.where(r > 1e-6, new_r / safe_r, 1.0)
+            scale = np.where(r > 1e-6, np.power(safe_r, power) / safe_r, 1.0)
             map_x = cx + nx * scale * cx
             map_y = cy + ny * scale * cy
-        else:  # swirl
-            # Pusaran spiral lembut memutar dari tengah
-            angle = s * 3.2 * np.exp(-(r * r) / 0.42)
-            cos_a = np.cos(angle)
-            sin_a = np.sin(angle)
-            rx = nx * cos_a - ny * sin_a
-            ry = nx * sin_a + ny * cos_a
-            map_x = cx + rx * cx
-            map_y = cy + ry * cy
 
-        self._cache_key = key
-        self._map_x = map_x.astype(np.float32)
-        self._map_y = map_y.astype(np.float32)
-        return self._map_x, self._map_y
+        self._static_key = key
+        self._static_mx = map_x.astype(np.float32)
+        self._static_my = map_y.astype(np.float32)
+        return self._static_mx, self._static_my
 
-    def apply(self, frame_bgr: np.ndarray, mode: str, strength: float, t_sec: float = 0.0) -> np.ndarray:
+    def apply(
+        self,
+        frame_bgr: np.ndarray,
+        mode: str,
+        strength: float,
+        t_sec: float = 0.0,
+        max_work_w: int = 640,
+    ) -> np.ndarray:
         if mode == "none" or strength <= 0.01:
             return frame_bgr
 
         s = float(np.clip(strength, 0.05, 1.0))
         orig_h, orig_w = frame_bgr.shape[:2]
 
-        # Downscale sementara ke maks lebar 720px agar remap tetap super cepat pada video 1080p/4K
+        # Downscale adaptif sesuai kebutuhan grid agar remap jauh lebih cepat & hemat RAM
         work = frame_bgr
-        if orig_w > 720:
-            scale = 720.0 / orig_w
-            work = cv2.resize(frame_bgr, (720, max(2, int(round(orig_h * scale)))), interpolation=cv2.INTER_AREA)
+        cap_w = max(320, min(640, int(max_work_w)))
+        if orig_w > cap_w:
+            scale = cap_w / float(orig_w)
+            work = cv2.resize(frame_bgr, (cap_w, max(2, int(round(orig_h * scale)))), interpolation=cv2.INTER_AREA)
 
         h, w = work.shape[:2]
 
         if mode == "glitch":
-            out = work.copy()
-            # Seed deterministik berbasis waktu (~14 Hz) agar preview dan export identik
+            tmp = work.copy()
             rng = np.random.default_rng(int(t_sec * 14.0) + 1337)
             n_slices = int(4 + 12 * s)
             max_shift = max(4, int(w * 0.14 * s))
@@ -510,49 +556,63 @@ class DistortionEngine:
                 bh = int(rng.integers(2, max(4, int(h * 0.075))))
                 y1 = min(h, y0 + bh)
                 shift = int(rng.integers(-max_shift, max_shift + 1))
-                out[y0:y1] = np.roll(out[y0:y1], shift, axis=1)
+                if shift > 0:
+                    tmp[y0:y1, shift:] = work[y0:y1, :-shift]
+                    tmp[y0:y1, :shift] = work[y0:y1, -shift:]
+                elif shift < 0:
+                    sh = -shift
+                    tmp[y0:y1, :-sh] = work[y0:y1, sh:]
+                    tmp[y0:y1, -sh:] = work[y0:y1, :sh]
 
-            # RGB Chromatic Split (pisah kanal merah & biru)
             rgb_shift = max(2, int(w * 0.018 * s))
-            b_ch, g_ch, r_ch = cv2.split(out)
-            r_ch = np.roll(r_ch, rgb_shift, axis=1)
-            b_ch = np.roll(b_ch, -rgb_shift, axis=1)
-            out = cv2.merge([b_ch, g_ch, r_ch])
+            out = np.empty_like(tmp)
+            self._rgb_split_inplace(tmp, out, rgb_shift)
 
-            # 1-2 garis kilatan interferensi tipis
             if rng.random() < 0.55 + 0.35 * s:
                 gy = int(rng.integers(0, h))
-                out[gy : min(h, gy + 2)] = np.clip(out[gy : min(h, gy + 2)].astype(np.int16) + int(110 * s), 0, 255).astype(np.uint8)
+                y1 = min(h, gy + 2)
+                cv2.add(out[gy:y1], (110.0 * s, 110.0 * s, 110.0 * s, 0.0), dst=out[gy:y1])
             return out
 
         if mode == "wave":
-            y, x = np.mgrid[0:h, 0:w].astype(np.float32)
-            amp_x = w * 0.045 * s
-            amp_y = h * 0.025 * s
-            map_x = x + amp_x * np.sin((y / max(1.0, h)) * 18.0 + t_sec * 5.0)
-            map_y = y + amp_y * np.cos((x / max(1.0, w)) * 12.0 - t_sec * 3.6)
-            return cv2.remap(work, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
+            if self._wave_shape != (h, w):
+                self._wave_shape = (h, w)
+                self._wave_x_base = np.arange(w, dtype=np.float32)[None, :]
+                self._wave_y_base = np.arange(h, dtype=np.float32)[:, None]
+                self._wave_x_norm = (self._wave_x_base / max(1.0, float(w))) * 12.0
+                self._wave_y_norm = (self._wave_y_base / max(1.0, float(h))) * 18.0
+                self._wave_mx = np.empty((h, w), dtype=np.float32)
+                self._wave_my = np.empty((h, w), dtype=np.float32)
+
+            assert self._wave_x_base is not None and self._wave_y_base is not None
+            assert self._wave_x_norm is not None and self._wave_y_norm is not None
+            assert self._wave_mx is not None and self._wave_my is not None
+
+            # Hitung sin/cos hanya pada vektor 1D (h + w elemen, ratusan kali lebih ringan dari 2D!)
+            dx_1d = (w * 0.045 * s) * np.sin(self._wave_y_norm + t_sec * 5.0)
+            dy_1d = (h * 0.025 * s) * np.cos(self._wave_x_norm - t_sec * 3.6)
+            np.add(self._wave_x_base, dx_1d, out=self._wave_mx)
+            np.add(self._wave_y_base, dy_1d, out=self._wave_my)
+            return cv2.remap(work, self._wave_mx, self._wave_my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
 
         if mode == "crt":
             map_x, map_y = self._get_static_maps(h, w, "crt", s)
             warped = cv2.remap(work, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
-            # VHS Chromatic Aberration halus + scanlines gelap berkala + tracking line bergerak
             shift = max(1, int(w * 0.008 * s))
-            b_ch, g_ch, r_ch = cv2.split(warped)
-            r_ch = np.roll(r_ch, shift, axis=1)
-            b_ch = np.roll(b_ch, -shift, axis=1)
-            out = cv2.merge([b_ch, g_ch, r_ch])
+            out = np.empty_like(warped)
+            self._rgb_split_inplace(warped, out, shift)
 
-            # Scanlines CRT tiap 3 baris
             scan_dim = 1.0 - 0.32 * s
-            out[::3] = (out[::3].astype(np.float32) * scan_dim).astype(np.uint8)
+            cv2.multiply(out[::3], (scan_dim, scan_dim, scan_dim, 0.0), dst=out[::3])
 
-            # Garis tracking VHS turun perlahan
             bar_y = int((t_sec * h * 0.35) % h)
             bar_h = max(3, int(h * 0.03))
             y1 = min(h, bar_y + bar_h)
-            out[bar_y:y1] = np.roll(out[bar_y:y1], int(6 * s), axis=1)
-            out[bar_y:y1] = np.clip(out[bar_y:y1].astype(np.int16) + int(32 * s), 0, 255).astype(np.uint8)
+            sh = max(1, int(6 * s))
+            bar_copy = out[bar_y:y1].copy()
+            out[bar_y:y1, sh:] = bar_copy[:, :-sh]
+            out[bar_y:y1, :sh] = bar_copy[:, -sh:]
+            cv2.add(out[bar_y:y1], (32.0 * s, 32.0 * s, 32.0 * s, 0.0), dst=out[bar_y:y1])
             return out
 
         if mode == "fisheye":
@@ -560,21 +620,44 @@ class DistortionEngine:
             return cv2.remap(work, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
 
         if mode == "swirl":
-            # Sedikit denyut animasi agar pusaran terasa hidup saat video diputar
+            cx, cy = (w - 1) * 0.5, (h - 1) * 0.5
+            if self._swirl_shape != (h, w):
+                self._swirl_shape = (h, w)
+                y, x = np.mgrid[0:h, 0:w].astype(np.float32)
+                self._swirl_nx = (x - cx) / max(1.0, cx)
+                self._swirl_ny = (y - cy) / max(1.0, cy)
+                r2 = self._swirl_nx * self._swirl_nx + self._swirl_ny * self._swirl_ny
+                self._swirl_decay = np.exp(-r2 / 0.42).astype(np.float32)
+                self._swirl_mx = np.empty((h, w), dtype=np.float32)
+                self._swirl_my = np.empty((h, w), dtype=np.float32)
+
+            assert self._swirl_nx is not None and self._swirl_ny is not None
+            assert self._swirl_decay is not None and self._swirl_mx is not None and self._swirl_my is not None
+
             animated_s = float(np.clip(s * (0.9 + 0.12 * math.sin(t_sec * 2.2)), 0.05, 1.0))
-            map_x, map_y = self._get_static_maps(h, w, "swirl", animated_s)
-            return cv2.remap(work, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
+            angle = self._swirl_decay * (animated_s * 3.2)
+            cos_a = np.cos(angle)
+            sin_a = np.sin(angle)
+            np.multiply(self._swirl_nx, cos_a, out=self._swirl_mx)
+            self._swirl_mx -= self._swirl_ny * sin_a
+            self._swirl_mx *= cx
+            self._swirl_mx += cx
+            np.multiply(self._swirl_nx, sin_a, out=self._swirl_my)
+            self._swirl_my += self._swirl_ny * cos_a
+            self._swirl_my *= cy
+            self._swirl_my += cy
+            return cv2.remap(work, self._swirl_mx, self._swirl_my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
 
         return work
 
 
 class AsciiConverter:
-    """Engine konversi frame video ke matriks ASCII/Braille/Kalimat, gambar preview RGB, maupun string ANSI."""
+    """Engine konversi frame video ke matriks ASCII/Braille/Kalimat dengan zero-alloc reusable buffers."""
 
     def __init__(self, font_size: int = 14):
         self.font_size = font_size
         self._tier_std = _FontTier(font_size)
-        self._tier_hd = _FontTier(max(10, font_size - 4))
+        self._tier_hd: Optional[_FontTier] = None
         self.gw = self._tier_std.gw
         self.gh = self._tier_std.gh
         self.char_aspect = self._tier_std.char_aspect
@@ -582,9 +665,33 @@ class AsciiConverter:
         self._clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
         self.distortion = DistortionEngine()
 
+        # Scratch buffers minimal untuk render_preview_image (in-place, hemat RAM & zero HD churn)
+        self._render_key: Optional[Tuple[int, int, int, int]] = None
+        self._buf_glyphs: Optional[np.ndarray] = None
+        self._buf_mask2d: Optional[np.ndarray] = None
+        self._buf_fg: Optional[np.ndarray] = None
+        self._buf_out: Optional[np.ndarray] = None
+
     def _get_tier(self, cols: int) -> _FontTier:
-        # Gunakan font lebih kompak saat kolom > 210 agar resolusi 360 kol tetap tajam (QHD) & cepat
-        return self._tier_hd if cols > 210 else self._tier_std
+        if cols > 210:
+            if self._tier_hd is None:
+                self._tier_hd = _FontTier(max(10, self.font_size - 4))
+            return self._tier_hd
+        return self._tier_std
+
+    def _ensure_render_buffers(self, rows: int, cols: int, gh: int, gw: int, need_fg: bool) -> None:
+        key = (rows, cols, gh, gw)
+        out_h, out_w = rows * gh, cols * gw
+        if self._render_key != key:
+            self._buf_glyphs = np.empty((rows, cols, gh, gw), dtype=np.uint8)
+            self._buf_mask2d = np.empty((out_h, out_w), dtype=np.uint8)
+            self._buf_out = np.empty((out_h, out_w, 3), dtype=np.uint8)
+            self._buf_fg = np.empty((out_h, out_w, 3), dtype=np.uint8) if need_fg else None
+            self._render_key = key
+        elif need_fg and self._buf_fg is None:
+            self._buf_fg = np.empty((out_h, out_w, 3), dtype=np.uint8)
+        elif not need_fg and self._buf_fg is not None:
+            self._buf_fg = None
 
     def compute_grid_size(
         self,
@@ -625,12 +732,19 @@ class AsciiConverter:
         - rgb_small: uint8 array (rows, cols, 3) berisi warna RGB tiap sel
         """
         if config.distortion_mode != "none":
-            frame_bgr = self.distortion.apply(frame_bgr, config.distortion_mode, config.distortion_strength, t_sec=t_sec)
+            target_dist_w = config.width * 2 if config.charset_key == "braille" else config.width * 2
+            frame_bgr = self.distortion.apply(
+                frame_bgr,
+                config.distortion_mode,
+                config.distortion_strength,
+                t_sec=t_sec,
+                max_work_w=target_dist_w,
+            )
 
         h, w = frame_bgr.shape[:2]
         cols, rows = self.compute_grid_size(w, h, config.width, max_rows=max_rows)
         tier = self._get_tier(cols)
-        pack = tier.packs.get(config.charset_key, tier.packs["detail"])
+        pack = tier.get_pack(config.charset_key)
 
         # === MODE 1: ULTRA-HD BRAILLE (2x4 sub-pixel per karakter = 8x lebih detail!) ===
         if config.charset_key == "braille":
@@ -776,31 +890,36 @@ class AsciiConverter:
         rgb_small: np.ndarray,
         config: AsciiConfig,
     ) -> np.ndarray:
-        """Render matriks ASCII/Braille/Kalimat ke gambar RGB (H, W, 3) memakai Glyph Atlas + OpenCV SIMD."""
+        """Render matriks ASCII/Braille/Kalimat ke gambar RGB (H, W, 3) dengan buffer reusable (zero per-frame HD alloc)."""
         rows, cols = idx_grid.shape
         tier = self._get_tier(cols)
-        pack = tier.packs.get(config.charset_key, tier.packs["detail"])
+        pack = tier.get_pack(config.charset_key)
         gh, gw = pack.gh, pack.gw
         out_w, out_h = cols * gw, rows * gh
 
-        mask_2d = np.ascontiguousarray(pack.atlas[idx_grid].transpose(0, 2, 1, 3)).reshape(out_h, out_w)
-        mask_3c = cv2.cvtColor(mask_2d, cv2.COLOR_GRAY2RGB)
+        need_fg = config.color_mode == "rgb" or config.charset_key == "kalimat"
+        self._ensure_render_buffers(rows, cols, gh, gw, need_fg=need_fg)
+        assert self._buf_glyphs is not None and self._buf_mask2d is not None and self._buf_out is not None
+
+        np.take(pack.atlas, idx_grid, axis=0, out=self._buf_glyphs)
+        self._buf_mask2d.reshape(rows, gh, cols, gw)[:] = self._buf_glyphs.transpose(0, 2, 1, 3)
+        cv2.cvtColor(self._buf_mask2d, cv2.COLOR_GRAY2RGB, dst=self._buf_out)
         _, (fr, fg, fb), (br, bg_g, bb) = COLOR_MODES.get(config.color_mode, COLOR_MODES["mono"])
 
-        # Pada mode Kalimat, rgb_small sudah menyimpan gradasi kecerahan warna tiap huruf
         if config.charset_key == "kalimat":
-            fg_img = cv2.resize(rgb_small, (out_w, out_h), interpolation=cv2.INTER_NEAREST)
-            # Beri 16% ambient glow lembut per sel di belakang huruf tebal agar bentuk gambar & teks sama-sama menonjol
-            letters = cv2.multiply(fg_img, mask_3c, scale=1.0 / 255.0)
-            glow = cv2.multiply(fg_img, (0.16, 0.16, 0.16, 0.0))
-            out = cv2.add(letters, glow)
+            assert self._buf_fg is not None
+            cv2.resize(rgb_small, (out_w, out_h), dst=self._buf_fg, interpolation=cv2.INTER_NEAREST)
+            cv2.multiply(self._buf_out, self._buf_fg, dst=self._buf_out, scale=1.0 / 255.0)
+            cv2.addWeighted(self._buf_out, 1.0, self._buf_fg, 0.16, 0.0, dst=self._buf_out)
         elif config.color_mode == "rgb":
-            fg_img = cv2.resize(rgb_small, (out_w, out_h), interpolation=cv2.INTER_NEAREST)
-            out = cv2.multiply(fg_img, mask_3c, scale=1.0 / 255.0)
+            assert self._buf_fg is not None
+            cv2.resize(rgb_small, (out_w, out_h), dst=self._buf_fg, interpolation=cv2.INTER_NEAREST)
+            cv2.multiply(self._buf_out, self._buf_fg, dst=self._buf_out, scale=1.0 / 255.0)
         else:
-            out = cv2.multiply(mask_3c, (fr / 255.0, fg / 255.0, fb / 255.0, 0.0))
+            cv2.multiply(self._buf_out, (fr / 255.0, fg / 255.0, fb / 255.0, 0.0), dst=self._buf_out)
 
-        return cv2.add(out, (float(br), float(bg_g), float(bb), 0.0))
+        cv2.add(self._buf_out, (float(br), float(bg_g), float(bb), 0.0), dst=self._buf_out)
+        return self._buf_out
 
     def render_composed_frame(
         self,
@@ -835,14 +954,14 @@ class AsciiConverter:
     def frame_to_text(self, idx_grid: np.ndarray, config: AsciiConfig) -> str:
         """Konversi matriks index karakter menjadi teks ASCII/Braille/Kalimat murni."""
         tier = self._get_tier(idx_grid.shape[1])
-        pack = tier.packs.get(config.charset_key, tier.packs["detail"])
+        pack = tier.get_pack(config.charset_key)
         char_mat = pack.char_array[idx_grid]
         return "\n".join("".join(row) for row in char_mat.tolist())
 
     def frame_to_ansi(self, idx_grid: np.ndarray, rgb_small: np.ndarray, config: AsciiConfig) -> str:
         """Format matriks ASCII/Braille/Kalimat ke string ANSI terminal bebas ghosting."""
         tier = self._get_tier(idx_grid.shape[1])
-        pack = tier.packs.get(config.charset_key, tier.packs["detail"])
+        pack = tier.get_pack(config.charset_key)
         char_mat = pack.char_array[idx_grid]
         rows_list = char_mat.tolist()
 
@@ -873,11 +992,19 @@ class AsciiConverter:
         return "\n".join(out_lines) + "\x1b[0m"
 
 
+_DEMO_GRID_CACHE: Dict[Tuple[int, int], Tuple[np.ndarray, np.ndarray]] = {}
+
+
 def generate_demo_frame(t: float, width: int = 640, height: int = 360) -> np.ndarray:
-    """Animasi demo 3D kontras tinggi saat belum memilih file video."""
-    x = np.linspace(-1.8, 1.8, width, dtype=np.float32)
-    y = np.linspace(-1.0, 1.0, height, dtype=np.float32)
-    xx, yy = np.meshgrid(x, y)
+    """Animasi demo 3D kontras tinggi dengan cache grid koordinat agar nol alokasi meshgrid."""
+    key = (width, height)
+    cached = _DEMO_GRID_CACHE.get(key)
+    if cached is None:
+        x = np.linspace(-1.8, 1.8, width, dtype=np.float32)
+        y = np.linspace(-1.0, 1.0, height, dtype=np.float32)
+        cached = np.meshgrid(x, y)
+        _DEMO_GRID_CACHE[key] = cached
+    xx, yy = cached
 
     angle = t * 1.4
     cx = xx * math.cos(angle * 0.4) - yy * math.sin(angle * 0.4)

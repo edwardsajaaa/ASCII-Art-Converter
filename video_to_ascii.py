@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import gc
 import math
 import os
 import subprocess
@@ -936,6 +937,7 @@ class VideoToAsciiApp:
         self.btn_webcam.configure(text="Webcam Live", style="Secondary.TButton")
         self.btn_export.configure(text="Export", style="Secondary.TButton")
         self.scale_seek.configure(state=tk.NORMAL)
+        gc.collect()
 
     def choose_video(self) -> None:
         path = filedialog.askopenfilename(
@@ -1245,6 +1247,9 @@ class VideoToAsciiApp:
         if new_bg in ("subject_only", "hybrid_bg"):
             self._ensure_segmenter_async()
         else:
+            if self.segmenter.is_ready:
+                self.segmenter.close()
+                gc.collect()
             self.lbl_ai_status.configure(text="", style="File.TLabel")
 
         self._render_current_frame()
@@ -1399,9 +1404,10 @@ class VideoToAsciiApp:
             half_w = max(32, (cw - pad * 3) // 2)
             avail_h = max(32, ch - pad * 2)
 
-            orig_rgb = cv2.cvtColor(self.current_frame_bgr, cv2.COLOR_BGR2RGB)
-            left_img = self._fit_to_box(orig_rgb, half_w, avail_h)
-            right_img = self._fit_to_box(composed_rgb, half_w, avail_h)
+            # Resize dulu sebelum BGR->RGB agar tidak mengalokasi buffer RGB 1080p/4K utuh
+            left_bgr = self._fit_to_box(self.current_frame_bgr, half_w, avail_h)
+            left_img = cv2.cvtColor(left_bgr, cv2.COLOR_BGR2RGB)
+            right_img = self._fit_to_box(composed_rgb, half_w, avail_h).copy()
 
             left_lbl = (
                 "WEBCAM ASLI"

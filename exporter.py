@@ -5,6 +5,7 @@ menggunakan pipeline raw-RGB langsung ke FFmpeg (zero temp file, kompatibel univ
 
 from __future__ import annotations
 
+import gc
 import math
 import os
 import subprocess
@@ -309,6 +310,7 @@ def export_video_ascii(
         cap.release()
         if segmenter is not None:
             segmenter.close()
+        gc.collect()
 
 
 class _ExportCancelled(Exception):
@@ -501,6 +503,7 @@ def export_image_ascii(
     finally:
         if segmenter is not None:
             segmenter.close()
+        gc.collect()
 
 
 class LiveWebcamRecorder:

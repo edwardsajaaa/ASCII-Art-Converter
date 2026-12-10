@@ -1,7 +1,7 @@
 """
-Pemutar audio sinkron untuk video menggunakan FFmpeg (imageio-ffmpeg) + sounddevice.
-Menyimpan PCM stereo int16 secara hemat memori dan melakukan streaming real-time
-tanpa jeda dengan dukungan Play/Pause, Seek presisi, Loop, Mute, dan Volume.
+Pemutar audio streaming super hemat RAM (O(1) konstan ~350 KB, berapa pun durasi video!)
+menggunakan FFmpeg pipe + circular ring buffer + sounddevice.
+Mendukung Play/Pause, Seek presisi (-ss), Loop otomatis, Mute, dan Volume tanpa jeda.
 """
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import subprocess
 import threading
+import time
 from typing import Callable, Optional
 
 import imageio_ffmpeg
@@ -23,22 +24,36 @@ except Exception:
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 SAMPLE_RATE = 44100
 CHANNELS = 2
+FRAME_BYTES = CHANNELS * 2  # int16 stereo = 4 bytes/frame
+RING_FRAMES = SAMPLE_RATE * 2  # Ring buffer tetap 2 detik (~352 KB RAM total!)
+READ_CHUNK_FRAMES = 4096  # ~93 ms per pembacaan pipe
 
 
 class VideoAudioPlayer:
-    """Pemutar trek audio asli video secara thread-safe & sinkron dengan pemutaran frame."""
+    """Pemutar audio video berbasis streaming ring-buffer dengan penggunaan RAM konstan <1 MB."""
 
     def __init__(self, loop: bool = True):
         self.loop = loop
         self._lock = threading.Lock()
-        self._pcm: Optional[np.ndarray] = None  # shape (N, 2), dtype int16
-        self._pos: int = 0
+        self._ring = np.zeros((RING_FRAMES, CHANNELS), dtype=np.int16)
+        self._r_idx: int = 0
+        self._w_idx: int = 0
+        self._buffered: int = 0
+        self._eof: bool = False
+
+        self._video_path: Optional[str] = None
+        self._played_frames: int = 0
+        self._seek_base_sec: float = 0.0
         self._playing: bool = False
         self._muted: bool = False
         self._volume: float = 0.85
+
         self._stream = None
-        self._load_gen: int = 0
+        self._gen_id: int = 0
         self._active_proc: Optional[subprocess.Popen] = None
+        self._stop_feeder = threading.Event()
+        self._feeder_thread: Optional[threading.Thread] = None
+
         self.has_audio: bool = False
         self.duration_sec: float = 0.0
         self.last_error: Optional[str] = None
@@ -54,53 +69,6 @@ class VideoAudioPlayer:
     @property
     def volume(self) -> float:
         return self._volume
-
-    def _decode_pcm(self, video_path: str, gen_id: int) -> Optional[np.ndarray]:
-        ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
-        cmd = [
-            ffmpeg_exe,
-            "-nostdin",
-            "-v", "error",
-            "-i", video_path,
-            "-vn",
-            "-f", "s16le",
-            "-acodec", "pcm_s16le",
-            "-ac", str(CHANNELS),
-            "-ar", str(SAMPLE_RATE),
-            "pipe:1",
-        ]
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            creationflags=CREATE_NO_WINDOW,
-        )
-        with self._lock:
-            self._active_proc = proc
-
-        try:
-            raw_bytes, _err = proc.communicate()
-        finally:
-            with self._lock:
-                if self._active_proc is proc:
-                    self._active_proc = None
-
-        # Jika user sudah berpindah video sebelum decode selesai, abaikan hasilnya
-        with self._lock:
-            if gen_id != self._load_gen:
-                return None
-
-        if not raw_bytes:
-            return None
-
-        # Pastikan jumlah byte genap terhadap ukuran frame (2 channel * 2 byte = 4 byte)
-        frame_bytes = CHANNELS * 2
-        usable = (len(raw_bytes) // frame_bytes) * frame_bytes
-        if usable <= 0:
-            return None
-
-        pcm = np.frombuffer(raw_bytes[:usable], dtype=np.int16).reshape(-1, CHANNELS).copy()
-        return pcm
 
     def _ensure_stream_unlocked(self) -> None:
         if sd is None or self._stream is not None:
@@ -119,64 +87,245 @@ class VideoAudioPlayer:
             self._stream = None
             self.last_error = str(exc)
 
+    def _stop_current_feeder(self, wait_join: bool = False) -> None:
+        self._stop_feeder.set()
+        with self._lock:
+            proc = self._active_proc
+            self._active_proc = None
+        if proc is not None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        t = self._feeder_thread
+        if wait_join and t is not None and t is not threading.current_thread() and t.is_alive():
+            t.join(timeout=0.5)
+        self._feeder_thread = None
+
+    def _start_stream_from(
+        self,
+        video_path: str,
+        start_sec: float,
+        gen_id: int,
+        on_first_probe: Optional[Callable[[bool], None]] = None,
+    ) -> None:
+        """Jalankan thread feeder FFmpeg yang mengisi ring-buffer 352 KB dengan backpressure."""
+        self._stop_current_feeder()
+        self._stop_feeder = threading.Event()
+        stop_ev = self._stop_feeder
+
+        with self._lock:
+            if gen_id != self._gen_id:
+                return
+            self._r_idx = 0
+            self._w_idx = 0
+            self._buffered = 0
+            self._eof = False
+            self._seek_base_sec = max(0.0, start_sec)
+            self._played_frames = 0
+
+        def feeder() -> None:
+            ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+            first_probed = False
+            cur_start = max(0.0, start_sec)
+
+            while not stop_ev.is_set():
+                with self._lock:
+                    if gen_id != self._gen_id:
+                        return
+
+                cmd = [
+                    ffmpeg_exe,
+                    "-nostdin",
+                    "-v", "error",
+                ]
+                if cur_start > 0.01:
+                    cmd += ["-ss", f"{cur_start:.3f}"]
+                cmd += [
+                    "-i", video_path,
+                    "-vn",
+                    "-f", "s16le",
+                    "-acodec", "pcm_s16le",
+                    "-ac", str(CHANNELS),
+                    "-ar", str(SAMPLE_RATE),
+                    "pipe:1",
+                ]
+
+                try:
+                    proc = subprocess.Popen(
+                        cmd,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                        creationflags=CREATE_NO_WINDOW,
+                    )
+                except Exception as exc:
+                    self.last_error = str(exc)
+                    if not first_probed and on_first_probe:
+                        on_first_probe(False)
+                    return
+
+                with self._lock:
+                    if gen_id != self._gen_id or stop_ev.is_set():
+                        try:
+                            proc.terminate()
+                        except Exception:
+                            pass
+                        return
+                    self._active_proc = proc
+
+                assert proc.stdout is not None
+                chunk_bytes = READ_CHUNK_FRAMES * FRAME_BYTES
+                leftover = b""
+                got_any = False
+
+                try:
+                    while not stop_ev.is_set():
+                        # Backpressure: tidur singkat jika buffer sudah terisi > 70% (~1.4 detik)
+                        while not stop_ev.is_set():
+                            with self._lock:
+                                if gen_id != self._gen_id:
+                                    return
+                                free_space = RING_FRAMES - self._buffered
+                            if free_space >= READ_CHUNK_FRAMES:
+                                break
+                            time.sleep(0.02)
+
+                        if stop_ev.is_set():
+                            break
+
+                        raw = proc.stdout.read(chunk_bytes)
+                        if not raw:
+                            break
+
+                        data = leftover + raw
+                        usable = (len(data) // FRAME_BYTES) * FRAME_BYTES
+                        leftover = data[usable:]
+                        if usable == 0:
+                            continue
+
+                        samples = np.frombuffer(data[:usable], dtype=np.int16).reshape(-1, CHANNELS)
+                        n_frames = len(samples)
+
+                        if not got_any:
+                            got_any = True
+                            if not first_probed:
+                                first_probed = True
+                                with self._lock:
+                                    self.has_audio = True
+                                    self._ensure_stream_unlocked()
+                                if on_first_probe:
+                                    on_first_probe(True)
+
+                        # Tulis ke ring buffer (tanpa alokasi array besar)
+                        offset = 0
+                        while offset < n_frames and not stop_ev.is_set():
+                            with self._lock:
+                                if gen_id != self._gen_id:
+                                    return
+                                free = RING_FRAMES - self._buffered
+                                if free <= 0:
+                                    pass
+                                else:
+                                    take = min(n_frames - offset, free)
+                                    first_part = min(take, RING_FRAMES - self._w_idx)
+                                    self._ring[self._w_idx : self._w_idx + first_part] = samples[
+                                        offset : offset + first_part
+                                    ]
+                                    rem = take - first_part
+                                    if rem > 0:
+                                        self._ring[0:rem] = samples[offset + first_part : offset + take]
+                                    self._w_idx = (self._w_idx + take) % RING_FRAMES
+                                    self._buffered += take
+                                    offset += take
+                                    continue
+                            time.sleep(0.015)
+                finally:
+                    try:
+                        proc.stdout.close()
+                    except Exception:
+                        pass
+                    try:
+                        proc.terminate()
+                        proc.wait(timeout=0.5)
+                    except Exception:
+                        pass
+                    with self._lock:
+                        if self._active_proc is proc:
+                            self._active_proc = None
+
+                if not first_probed:
+                    first_probed = True
+                    with self._lock:
+                        self.has_audio = False
+                    if on_first_probe:
+                        on_first_probe(False)
+                    return
+
+                if stop_ev.is_set():
+                    return
+
+                # Jika mencapai akhir trek: ulangi dari 0.0 jika loop=True, else tandai EOF
+                if self.loop and got_any:
+                    cur_start = 0.0
+                    continue
+                else:
+                    with self._lock:
+                        self._eof = True
+                    return
+
+        t = threading.Thread(target=feeder, daemon=True)
+        self._feeder_thread = t
+        t.start()
+
     def _audio_callback(self, outdata: np.ndarray, frames: int, _time_info, _status) -> None:
         with self._lock:
-            pcm = self._pcm
-            if pcm is None or not self._playing or len(pcm) == 0:
+            if not self._playing or self._buffered == 0:
                 outdata.fill(0.0)
+                if self._eof and self._buffered == 0:
+                    self._playing = False
                 return
 
-            total = len(pcm)
-            pos = self._pos
+            avail = min(frames, self._buffered)
             gain = 0.0 if self._muted else (self._volume / 32768.0)
 
-            written = 0
-            while written < frames:
-                if pos >= total:
-                    if self.loop:
-                        pos = 0
-                    else:
-                        outdata[written:] = 0.0
-                        self._playing = False
-                        break
+            first_part = min(avail, RING_FRAMES - self._r_idx)
+            if gain > 0.0:
+                outdata[0:first_part] = self._ring[self._r_idx : self._r_idx + first_part].astype(np.float32) * gain
+                rem = avail - first_part
+                if rem > 0:
+                    outdata[first_part:avail] = self._ring[0:rem].astype(np.float32) * gain
+            else:
+                outdata[0:avail] = 0.0
 
-                take = min(frames - written, total - pos)
-                if gain > 0.0:
-                    outdata[written : written + take] = pcm[pos : pos + take].astype(np.float32) * gain
-                else:
-                    outdata[written : written + take] = 0.0
-                pos += take
-                written += take
+            if avail < frames:
+                outdata[avail:] = 0.0
 
-            self._pos = pos
+            self._r_idx = (self._r_idx + avail) % RING_FRAMES
+            self._buffered -= avail
+            self._played_frames += avail
 
     def load_sync(self, video_path: str, start_playing: bool = False) -> bool:
-        """Muat trek audio video secara sinkron (cocok untuk mode Terminal)."""
+        """Mulai streaming audio secara sinkron (tunggu probe chunk pertama ~40 ms)."""
         self.unload()
         if sd is None or not os.path.exists(video_path):
             return False
 
-        with self._lock:
-            self._load_gen += 1
-            gen_id = self._load_gen
+        ready_ev = threading.Event()
+        result_box = [False]
 
-        pcm = self._decode_pcm(video_path, gen_id)
-        with self._lock:
-            if gen_id != self._load_gen:
-                return False
-            if pcm is None or len(pcm) == 0:
-                self._pcm = None
-                self.has_audio = False
-                self.duration_sec = 0.0
-                return False
+        def on_probe(ok: bool) -> None:
+            result_box[0] = ok
+            ready_ev.set()
 
-            self._pcm = pcm
-            self._pos = 0
-            self.has_audio = True
-            self.duration_sec = len(pcm) / float(SAMPLE_RATE)
+        with self._lock:
+            self._gen_id += 1
+            gen_id = self._gen_id
+            self._video_path = video_path
             self._playing = start_playing
-            self._ensure_stream_unlocked()
-            return self._stream is not None
+
+        self._start_stream_from(video_path, 0.0, gen_id, on_first_probe=on_probe)
+        ready_ev.wait(timeout=3.0)
+        return result_box[0] and self._stream is not None
 
     def load_async(
         self,
@@ -185,7 +334,7 @@ class VideoAudioPlayer:
         is_playing_getter: Optional[Callable[[], bool]] = None,
         on_ready: Optional[Callable[[bool], None]] = None,
     ) -> None:
-        """Muat trek audio di background thread agar UI tidak pernah macet saat membuka video."""
+        """Mulai streaming audio di latar belakang (startup <50 ms, RAM konstan ~352 KB)."""
         self.unload()
         if sd is None or not os.path.exists(video_path):
             if on_ready:
@@ -193,36 +342,17 @@ class VideoAudioPlayer:
             return
 
         with self._lock:
-            self._load_gen += 1
-            gen_id = self._load_gen
+            self._gen_id += 1
+            gen_id = self._gen_id
+            self._video_path = video_path
+            self._playing = bool(is_playing_getter()) if is_playing_getter else True
 
-        def worker() -> None:
-            pcm = self._decode_pcm(video_path, gen_id)
-            ok = False
-            with self._lock:
-                if gen_id != self._load_gen:
-                    return
-                if pcm is not None and len(pcm) > 0:
-                    self._pcm = pcm
-                    self.has_audio = True
-                    self.duration_sec = len(pcm) / float(SAMPLE_RATE)
-                    start_t = initial_time_getter() if initial_time_getter else 0.0
-                    self._pos = int(np.clip(start_t * SAMPLE_RATE, 0, max(0, len(pcm) - 1)))
-                    self._playing = bool(is_playing_getter()) if is_playing_getter else True
-                    self._ensure_stream_unlocked()
-                    ok = self._stream is not None
-                else:
-                    self._pcm = None
-                    self.has_audio = False
-                    self.duration_sec = 0.0
-            if on_ready:
-                on_ready(ok)
-
-        threading.Thread(target=worker, daemon=True).start()
+        start_t = initial_time_getter() if initial_time_getter else 0.0
+        self._start_stream_from(video_path, start_t, gen_id, on_first_probe=on_ready)
 
     def play(self) -> None:
         with self._lock:
-            if self._pcm is not None:
+            if self.has_audio:
                 self._ensure_stream_unlocked()
                 self._playing = True
 
@@ -232,13 +362,13 @@ class VideoAudioPlayer:
 
     def seek(self, seconds: float) -> None:
         with self._lock:
-            if self._pcm is not None and len(self._pcm) > 0:
-                target = int(round(max(0.0, seconds) * SAMPLE_RATE))
-                if self.loop:
-                    target = target % len(self._pcm)
-                else:
-                    target = min(target, len(self._pcm) - 1)
-                self._pos = target
+            vpath = self._video_path
+            has_a = self.has_audio
+            if not vpath or not has_a:
+                return
+            self._gen_id += 1
+            gen_id = self._gen_id
+        self._start_stream_from(vpath, max(0.0, seconds), gen_id)
 
     def set_muted(self, muted: bool) -> None:
         with self._lock:
@@ -250,28 +380,26 @@ class VideoAudioPlayer:
 
     def get_time_sec(self) -> Optional[float]:
         with self._lock:
-            if self._pcm is None or not self.has_audio:
+            if not self.has_audio:
                 return None
-            return self._pos / float(SAMPLE_RATE)
+            return self._seek_base_sec + (self._played_frames / float(SAMPLE_RATE))
 
     def unload(self) -> None:
         with self._lock:
-            self._load_gen += 1
+            self._gen_id += 1
             self._playing = False
-            self._pcm = None
-            self._pos = 0
+            self._video_path = None
             self.has_audio = False
             self.duration_sec = 0.0
-            proc = self._active_proc
-            self._active_proc = None
-        if proc is not None:
-            try:
-                proc.terminate()
-            except Exception:
-                pass
+            self._r_idx = 0
+            self._w_idx = 0
+            self._buffered = 0
+            self._played_frames = 0
+        self._stop_current_feeder()
 
     def close(self) -> None:
         self.unload()
+        self._stop_current_feeder(wait_join=True)
         with self._lock:
             stream = self._stream
             self._stream = None
