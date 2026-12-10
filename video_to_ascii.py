@@ -37,12 +37,14 @@ from ascii_engine import (
     CHARSET_PRESETS,
     COLOR_MODES,
     DEFAULT_CUSTOM_TEXT,
+    DISTORTION_MODES,
     AsciiConfig,
     AsciiConverter,
     SubjectSegmenter,
     generate_demo_frame,
     play_video_terminal,
 )
+from audio_player import VideoAudioPlayer
 from exporter import ExportOptions, ExportResult, LiveWebcamRecorder, export_video_ascii
 
 
@@ -111,7 +113,12 @@ class ExportDialog(tk.Toplevel):
         color_lbl = COLOR_MODES[self.config.color_mode][0]
         style_lbl = CHARSET_PRESETS[self.config.charset_key][0]
         bg_lbl = BG_MODES[self.config.bg_mode]
-        summary = f"Sumber: {os.path.basename(self.source_video)}\nPreset: {self.config.width} kol • {color_lbl} • {style_lbl} • {bg_lbl}"
+        dist_txt = (
+            f" • {DISTORTION_MODES[self.config.distortion_mode]}"
+            if self.config.distortion_mode != "none"
+            else ""
+        )
+        summary = f"Sumber: {os.path.basename(self.source_video)}\nPreset: {self.config.width} kol • {color_lbl} • {style_lbl} • {bg_lbl}{dist_txt}"
         ttk.Label(wrap, text=summary, style="File.TLabel", justify=tk.LEFT, wraplength=500).pack(anchor="w", pady=(4, 14))
 
         # Format Pilihan
@@ -315,14 +322,15 @@ class VideoToAsciiApp:
     ):
         self.root = root
         self.root.title("Video to ASCII — Professional Studio")
-        self.root.geometry("1120x740")
-        self.root.minsize(900, 580)
+        self.root.geometry("1180x760")
+        self.root.minsize(960, 600)
         self.root.configure(bg=self.BG_MAIN)
 
         self.converter = AsciiConverter(font_size=14)
         self.config = initial_config if initial_config is not None else AsciiConfig()
         self.segmenter = SubjectSegmenter()
         self._segmenter_loading = False
+        self.audio_player = VideoAudioPlayer(loop=True)
 
         # State Video & Webcam
         self.video_path: Optional[str] = None
@@ -350,6 +358,8 @@ class VideoToAsciiApp:
         self.style_key_to_label = {k: v[0] for k, v in CHARSET_PRESETS.items()}
         self.bg_label_to_key = {v: k for k, v in BG_MODES.items()}
         self.bg_key_to_label = dict(BG_MODES)
+        self.dist_label_to_key = {v: k for k, v in DISTORTION_MODES.items()}
+        self.dist_key_to_label = dict(DISTORTION_MODES)
 
         self._setup_styles()
         self._build_ui()
@@ -577,7 +587,28 @@ class VideoToAsciiApp:
             width=10,
             command=self.toggle_play,
         )
-        self.btn_play.pack(side=tk.LEFT, padx=(0, 10))
+        self.btn_play.pack(side=tk.LEFT, padx=(0, 8))
+
+        self.btn_mute = ttk.Button(
+            play_bar,
+            text="🔊 Audio",
+            style="Secondary.TButton",
+            width=9,
+            command=self.toggle_mute,
+        )
+        self.btn_mute.pack(side=tk.LEFT, padx=(0, 6))
+
+        self.scale_vol = ttk.Scale(
+            play_bar,
+            from_=0.0,
+            to=1.0,
+            orient=tk.HORIZONTAL,
+            style="Dark.Horizontal.TScale",
+            length=78,
+            command=self._on_volume_change,
+        )
+        self.scale_vol.set(0.85)
+        self.scale_vol.pack(side=tk.LEFT, padx=(0, 12))
 
         self.var_seek = tk.DoubleVar(value=0.0)
         self.scale_seek = ttk.Scale(
@@ -600,11 +631,11 @@ class VideoToAsciiApp:
         )
         self.lbl_stats.pack(side=tk.RIGHT)
 
-        # 4. SIMPLE CONTROLS BAR (BAWAH — 5 KOLOM RAPI + 3 TOGGLE)
+        # 4. SIMPLE CONTROLS BAR (BAWAH — 6 KOLOM RAPI + KONTROL KONDISIONAL)
         ctrl_card = ttk.Frame(self.root, style="Card.TFrame", padding=(14, 12))
         ctrl_card.pack(fill=tk.X, padx=12, pady=(0, 12))
 
-        for i in range(5):
+        for i in range(6):
             ctrl_card.columnconfigure(i, weight=1)
 
         # Kolom 0: Detail / Lebar
@@ -679,7 +710,7 @@ class VideoToAsciiApp:
 
         # Kolom 4: Efek Latar AI (MediaPipe Selfie Segmenter)
         col4 = ttk.Frame(ctrl_card, style="Card.TFrame")
-        col4.grid(row=0, column=4, sticky="ew")
+        col4.grid(row=0, column=4, sticky="ew", padx=(0, 12))
         ttk.Label(col4, text="Efek Latar (AI)", style="Ctrl.TLabel").pack(anchor="w")
         self.var_bg = tk.StringVar(value=self.bg_key_to_label[self.config.bg_mode])
         cb_bg = ttk.Combobox(
@@ -692,9 +723,24 @@ class VideoToAsciiApp:
         cb_bg.pack(fill=tk.X, pady=(4, 0))
         cb_bg.bind("<<ComboboxSelected>>", self._on_dropdown_change)
 
+        # Kolom 5: Efek Distorsi
+        col5 = ttk.Frame(ctrl_card, style="Card.TFrame")
+        col5.grid(row=0, column=5, sticky="ew")
+        ttk.Label(col5, text="Efek Distorsi", style="Ctrl.TLabel").pack(anchor="w")
+        self.var_dist = tk.StringVar(value=self.dist_key_to_label[self.config.distortion_mode])
+        cb_dist = ttk.Combobox(
+            col5,
+            textvariable=self.var_dist,
+            values=list(self.dist_label_to_key.keys()),
+            state="readonly",
+            style="Dark.TCombobox",
+        )
+        cb_dist.pack(fill=tk.X, pady=(4, 0))
+        cb_dist.bind("<<ComboboxSelected>>", self._on_dropdown_change)
+
         # Baris Input Kalimat Kustom (hanya muncul saat mode "Kalimat Kustom (Teks)" dipilih)
         self.kalimat_bar = ttk.Frame(ctrl_card, style="Card.TFrame")
-        self.kalimat_bar.grid(row=1, column=0, columnspan=5, sticky="ew", pady=(10, 0))
+        self.kalimat_bar.grid(row=1, column=0, columnspan=6, sticky="ew", pady=(10, 0))
 
         ttk.Label(self.kalimat_bar, text="Isi Kalimat:", style="Ctrl.TLabel").pack(side=tk.LEFT, padx=(0, 8))
         self.var_custom_text = tk.StringVar(value=self.config.custom_text)
@@ -716,9 +762,35 @@ class VideoToAsciiApp:
         if self.config.charset_key != "kalimat":
             self.kalimat_bar.grid_remove()
 
+        # Baris Slider Intensitas Distorsi (hanya muncul saat efek distorsi aktif)
+        self.dist_bar = ttk.Frame(ctrl_card, style="Card.TFrame")
+        self.dist_bar.grid(row=2, column=0, columnspan=6, sticky="ew", pady=(10, 0))
+
+        ttk.Label(self.dist_bar, text="Intensitas Distorsi:", style="Ctrl.TLabel").pack(side=tk.LEFT, padx=(0, 10))
+        scale_dist = ttk.Scale(
+            self.dist_bar,
+            from_=0.10,
+            to=1.00,
+            orient=tk.HORIZONTAL,
+            style="Dark.Horizontal.TScale",
+            command=self._on_dist_strength_change,
+        )
+        scale_dist.set(self.config.distortion_strength)
+        scale_dist.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 10))
+        self.lbl_dist_val = ttk.Label(
+            self.dist_bar,
+            text=f"{int(round(self.config.distortion_strength * 100))}%",
+            style="Value.TLabel",
+            width=5,
+        )
+        self.lbl_dist_val.pack(side=tk.RIGHT)
+
+        if self.config.distortion_mode == "none":
+            self.dist_bar.grid_remove()
+
         # Baris Toggle Bawah
         bottom_row = ttk.Frame(ctrl_card, style="Card.TFrame")
-        bottom_row.grid(row=2, column=0, columnspan=5, sticky="ew", pady=(10, 0))
+        bottom_row.grid(row=3, column=0, columnspan=6, sticky="ew", pady=(10, 0))
 
         self.var_enhance = tk.BooleanVar(value=self.config.enhance)
         ttk.Checkbutton(
@@ -785,6 +857,7 @@ class VideoToAsciiApp:
     # --- SUMBER VIDEO & WEBCAM ---
 
     def _release_capture(self) -> None:
+        self.audio_player.unload()
         if self.webcam_recorder.is_recording:
             self._stop_webcam_recording(silent=True)
         if self.cap is not None:
@@ -840,6 +913,48 @@ class VideoToAsciiApp:
         self.btn_play.configure(text="⏸ Jeda")
         self.next_frame_due = time.perf_counter()
 
+        def _safe_audio_ready(has_a: bool) -> None:
+            try:
+                self.root.after(0, self._on_audio_ready, has_a)
+            except (tk.TclError, RuntimeError):
+                pass
+
+        # Muat & sinkronkan audio asli video di background thread
+        self.audio_player.load_async(
+            path,
+            initial_time_getter=lambda: self.current_frame_idx / max(1.0, self.fps),
+            is_playing_getter=lambda: self.is_playing,
+            on_ready=_safe_audio_ready,
+        )
+
+    def _on_audio_ready(self, has_audio: bool) -> None:
+        if not self.root.winfo_exists():
+            return
+        if has_audio:
+            self.btn_mute.configure(
+                text="🔇 Bisu" if self.audio_player.is_muted else "🔊 Audio",
+                state=tk.NORMAL,
+            )
+        else:
+            self.btn_mute.configure(text="🔇 Tanpa Audio", state=tk.DISABLED)
+
+    def toggle_mute(self) -> None:
+        new_muted = not self.audio_player.is_muted
+        self.audio_player.set_muted(new_muted)
+        self.btn_mute.configure(text="🔇 Bisu" if new_muted else "🔊 Audio")
+
+    def _on_volume_change(self, val_str: str) -> None:
+        vol = float(val_str)
+        self.audio_player.set_volume(vol)
+        if vol <= 0.01 and not self.audio_player.is_muted:
+            self.audio_player.set_muted(True)
+            if hasattr(self, "btn_mute"):
+                self.btn_mute.configure(text="🔇 Bisu")
+        elif vol > 0.01 and self.audio_player.is_muted:
+            self.audio_player.set_muted(False)
+            if hasattr(self, "btn_mute"):
+                self.btn_mute.configure(text="🔊 Audio")
+
     def toggle_webcam(self) -> None:
         if self.is_webcam:
             self._release_capture()
@@ -877,6 +992,7 @@ class VideoToAsciiApp:
         self.btn_webcam.configure(text="■ Stop Webcam", style="Danger.TButton")
         self.btn_export.configure(text="● Rekam MP4", style="Secondary.TButton")
         self.scale_seek.configure(state=tk.DISABLED)
+        self.btn_mute.configure(text="🔇 Webcam", state=tk.DISABLED)
         self.var_seek.set(0.0)
 
         self.is_playing = True
@@ -946,11 +1062,16 @@ class VideoToAsciiApp:
     def toggle_play(self) -> None:
         self.is_playing = not self.is_playing
         self.btn_play.configure(text="⏸ Jeda" if self.is_playing else "▶ Putar")
+        if self.is_playing:
+            self.audio_player.play()
+        else:
+            self.audio_player.pause()
         self.next_frame_due = time.perf_counter()
 
     def _on_seek_press(self, _event: tk.Event) -> None:
         if not self.is_webcam:
             self.is_seeking_slider = True
+            self.audio_player.pause()
 
     def _on_seek_drag(self, val_str: str) -> None:
         if not self.is_seeking_slider or self.cap is None or self.is_webcam:
@@ -974,6 +1095,9 @@ class VideoToAsciiApp:
                 self.current_frame_idx = target
                 self.current_frame_bgr = frame
                 self._render_current_frame()
+            self.audio_player.seek(target / max(1.0, self.fps))
+            if self.is_playing:
+                self.audio_player.play()
         self.is_seeking_slider = False
         self.next_frame_due = time.perf_counter()
 
@@ -996,11 +1120,17 @@ class VideoToAsciiApp:
         self.config.charset_key = self.style_label_to_key.get(self.var_style.get(), "detail")
         new_bg = self.bg_label_to_key.get(self.var_bg.get(), "normal")
         self.config.bg_mode = new_bg
+        self.config.distortion_mode = self.dist_label_to_key.get(self.var_dist.get(), "none")
 
         if self.config.charset_key == "kalimat":
             self.kalimat_bar.grid()
         else:
             self.kalimat_bar.grid_remove()
+
+        if self.config.distortion_mode != "none":
+            self.dist_bar.grid()
+        else:
+            self.dist_bar.grid_remove()
 
         if new_bg in ("subject_only", "hybrid_bg"):
             self._ensure_segmenter_async()
@@ -1008,6 +1138,13 @@ class VideoToAsciiApp:
             self.lbl_ai_status.configure(text="", style="File.TLabel")
 
         self._render_current_frame()
+
+    def _on_dist_strength_change(self, val_str: str) -> None:
+        s = round(float(val_str), 2)
+        self.config.distortion_strength = s
+        if hasattr(self, "lbl_dist_val"):
+            self.lbl_dist_val.configure(text=f"{int(round(s * 100))}%")
+            self._render_current_frame()
 
     def _on_custom_text_change(self, *_args) -> None:
         self.config.custom_text = self.var_custom_text.get()
@@ -1045,6 +1182,10 @@ class VideoToAsciiApp:
             str(self.config.contrast),
             "--bg",
             "subject_only" if self.config.bg_mode == "subject_only" else "normal",
+            "--distortion",
+            self.config.distortion_mode,
+            "--dist-strength",
+            str(self.config.distortion_strength),
             "--text",
             self.config.custom_text or DEFAULT_CUSTOM_TEXT,
         ]
@@ -1123,10 +1264,16 @@ class VideoToAsciiApp:
         ch = max(64, self.canvas.winfo_height())
 
         seg = self.segmenter if self.segmenter.is_ready else None
+        t_sec = (
+            self.current_frame_idx / max(1.0, self.fps)
+            if (self.cap is not None and not self.is_webcam)
+            else (time.perf_counter() - self.demo_start_time)
+        )
         composed_rgb, idx_grid = self.converter.render_composed_frame(
             self.current_frame_bgr,
             self.config,
             segmenter=seg,
+            t_sec=t_sec,
         )
 
         self.last_idx_grid = idx_grid
@@ -1215,9 +1362,15 @@ class VideoToAsciiApp:
                         self.cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
                         self.segmenter.reset()
                         self.current_frame_idx = 0
+                        self.audio_player.seek(0.0)
                         ret, frame = self.cap.read()
                     else:
                         self.current_frame_idx += 1
+                        # Jaga sinkronisasi audio jika selisih > 0.35 detik
+                        audio_t = self.audio_player.get_time_sec()
+                        vid_t = self.current_frame_idx / max(1.0, self.fps)
+                        if audio_t is not None and abs(audio_t - vid_t) > 0.35:
+                            self.audio_player.seek(vid_t)
 
                     if ret:
                         self.current_frame_bgr = frame
@@ -1234,6 +1387,7 @@ class VideoToAsciiApp:
 
     def _on_close(self) -> None:
         self._release_capture()
+        self.audio_player.close()
         self.segmenter.close()
         self.root.destroy()
 
@@ -1256,6 +1410,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--style", choices=list(CHARSET_PRESETS.keys()), default="detail", help="Gaya karakter.")
     parser.add_argument("--text", default=DEFAULT_CUSTOM_TEXT, help="Kalimat kustom untuk mode --style kalimat.")
     parser.add_argument("--bg", choices=list(BG_MODES.keys()), default="normal", help="Efek latar AI.")
+    parser.add_argument(
+        "--distortion",
+        choices=list(DISTORTION_MODES.keys()),
+        default="none",
+        help="Efek distorsi: none, glitch, wave, crt, fisheye, swirl.",
+    )
+    parser.add_argument("--dist-strength", type=float, default=0.55, help="Intensitas distorsi (0.1 - 1.0).")
     parser.add_argument("--contrast", type=float, default=1.15, help="Tingkat kontras (default: 1.15).")
     parser.add_argument("--no-enhance", action="store_true", help="Matikan fitur Auto-HD.")
     parser.add_argument("--invert", action="store_true", help="Balik tingkat terang/gelap karakter.")
@@ -1271,6 +1432,8 @@ def main() -> None:
         charset_key=args.style,
         color_mode=args.color,
         bg_mode=args.bg,
+        distortion_mode=args.distortion,
+        distortion_strength=max(0.05, min(1.0, args.dist_strength)),
         custom_text=args.text,
         enhance=not args.no_enhance,
         invert=args.invert,
@@ -1306,7 +1469,7 @@ def main() -> None:
         if not args.video:
             print("Error: Harap sertakan path file video saat menggunakan --terminal.")
             sys.exit(1)
-        play_video_terminal(args.video, cfg)
+        play_video_terminal(args.video, cfg, play_audio=not args.no_audio)
     else:
         _enable_dpi_awareness()
         root = tk.Tk()

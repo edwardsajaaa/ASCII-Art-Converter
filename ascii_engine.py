@@ -84,6 +84,15 @@ BG_MODES: Dict[str, str] = {
     "hybrid_bg": "Hybrid (BG ASCII)",
 }
 
+DISTORTION_MODES: Dict[str, str] = {
+    "none": "Normal (Tanpa Distorsi)",
+    "glitch": "Glitch Cyberpunk",
+    "wave": "Gelombang (Wave)",
+    "crt": "CRT / VHS Retro",
+    "fisheye": "Fisheye (Cembung)",
+    "swirl": "Pusaran (Spiral)",
+}
+
 
 @dataclass
 class AsciiConfig:
@@ -93,6 +102,8 @@ class AsciiConfig:
     charset_key: str = "detail"
     color_mode: str = "rgb"
     bg_mode: str = "normal"
+    distortion_mode: str = "none"
+    distortion_strength: float = 0.55
     custom_text: str = DEFAULT_CUSTOM_TEXT
     enhance: bool = True
     invert: bool = False
@@ -391,6 +402,143 @@ class _FontTier:
             self.packs[key] = GlyphPack(raw_chars=chars, font=use_font, gw=self.gw, gh=self.gh, mode=mode)
 
 
+class DistortionEngine:
+    """
+    Mesin efek distorsi real-time cepat (<1.5ms/frame) memakai OpenCV SIMD `remap` + cache peta koordinat.
+    Mendukung Glitch Cyberpunk, Wave, CRT/VHS Retro, Fisheye, dan Spiral.
+    """
+
+    def __init__(self) -> None:
+        self._cache_key: Optional[Tuple[int, int, str, int]] = None
+        self._map_x: Optional[np.ndarray] = None
+        self._map_y: Optional[np.ndarray] = None
+
+    def _get_static_maps(self, h: int, w: int, mode: str, strength: float) -> Tuple[np.ndarray, np.ndarray]:
+        q_str = int(round(strength * 20))
+        key = (h, w, mode, q_str)
+        if self._cache_key == key and self._map_x is not None and self._map_y is not None:
+            return self._map_x, self._map_y
+
+        y, x = np.mgrid[0:h, 0:w].astype(np.float32)
+        cx, cy = (w - 1) * 0.5, (h - 1) * 0.5
+        nx = (x - cx) / max(1.0, cx)
+        ny = (y - cy) / max(1.0, cy)
+        r = np.sqrt(nx * nx + ny * ny)
+        s = float(np.clip(strength, 0.05, 1.0))
+
+        if mode == "crt":
+            # Distorsi barrel layar tabung CRT melengkung
+            k = 0.28 * s
+            factor = 1.0 + k * (r * r)
+            map_x = cx + nx * factor * cx
+            map_y = cy + ny * factor * cy
+        elif mode == "fisheye":
+            # Efek lensa cembung fisheye di tengah layar
+            power = 1.0 + 1.05 * s
+            safe_r = np.maximum(r, 1e-6)
+            new_r = np.power(safe_r, power)
+            scale = np.where(r > 1e-6, new_r / safe_r, 1.0)
+            map_x = cx + nx * scale * cx
+            map_y = cy + ny * scale * cy
+        else:  # swirl
+            # Pusaran spiral lembut memutar dari tengah
+            angle = s * 3.2 * np.exp(-(r * r) / 0.42)
+            cos_a = np.cos(angle)
+            sin_a = np.sin(angle)
+            rx = nx * cos_a - ny * sin_a
+            ry = nx * sin_a + ny * cos_a
+            map_x = cx + rx * cx
+            map_y = cy + ry * cy
+
+        self._cache_key = key
+        self._map_x = map_x.astype(np.float32)
+        self._map_y = map_y.astype(np.float32)
+        return self._map_x, self._map_y
+
+    def apply(self, frame_bgr: np.ndarray, mode: str, strength: float, t_sec: float = 0.0) -> np.ndarray:
+        if mode == "none" or strength <= 0.01:
+            return frame_bgr
+
+        s = float(np.clip(strength, 0.05, 1.0))
+        orig_h, orig_w = frame_bgr.shape[:2]
+
+        # Downscale sementara ke maks lebar 720px agar remap tetap super cepat pada video 1080p/4K
+        work = frame_bgr
+        if orig_w > 720:
+            scale = 720.0 / orig_w
+            work = cv2.resize(frame_bgr, (720, max(2, int(round(orig_h * scale)))), interpolation=cv2.INTER_AREA)
+
+        h, w = work.shape[:2]
+
+        if mode == "glitch":
+            out = work.copy()
+            # Seed deterministik berbasis waktu (~14 Hz) agar preview dan export identik
+            rng = np.random.default_rng(int(t_sec * 14.0) + 1337)
+            n_slices = int(4 + 12 * s)
+            max_shift = max(4, int(w * 0.14 * s))
+            for _ in range(n_slices):
+                y0 = int(rng.integers(0, max(1, h - 8)))
+                bh = int(rng.integers(2, max(4, int(h * 0.075))))
+                y1 = min(h, y0 + bh)
+                shift = int(rng.integers(-max_shift, max_shift + 1))
+                out[y0:y1] = np.roll(out[y0:y1], shift, axis=1)
+
+            # RGB Chromatic Split (pisah kanal merah & biru)
+            rgb_shift = max(2, int(w * 0.018 * s))
+            b_ch, g_ch, r_ch = cv2.split(out)
+            r_ch = np.roll(r_ch, rgb_shift, axis=1)
+            b_ch = np.roll(b_ch, -rgb_shift, axis=1)
+            out = cv2.merge([b_ch, g_ch, r_ch])
+
+            # 1-2 garis kilatan interferensi tipis
+            if rng.random() < 0.55 + 0.35 * s:
+                gy = int(rng.integers(0, h))
+                out[gy : min(h, gy + 2)] = np.clip(out[gy : min(h, gy + 2)].astype(np.int16) + int(110 * s), 0, 255).astype(np.uint8)
+            return out
+
+        if mode == "wave":
+            y, x = np.mgrid[0:h, 0:w].astype(np.float32)
+            amp_x = w * 0.045 * s
+            amp_y = h * 0.025 * s
+            map_x = x + amp_x * np.sin((y / max(1.0, h)) * 18.0 + t_sec * 5.0)
+            map_y = y + amp_y * np.cos((x / max(1.0, w)) * 12.0 - t_sec * 3.6)
+            return cv2.remap(work, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
+
+        if mode == "crt":
+            map_x, map_y = self._get_static_maps(h, w, "crt", s)
+            warped = cv2.remap(work, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
+            # VHS Chromatic Aberration halus + scanlines gelap berkala + tracking line bergerak
+            shift = max(1, int(w * 0.008 * s))
+            b_ch, g_ch, r_ch = cv2.split(warped)
+            r_ch = np.roll(r_ch, shift, axis=1)
+            b_ch = np.roll(b_ch, -shift, axis=1)
+            out = cv2.merge([b_ch, g_ch, r_ch])
+
+            # Scanlines CRT tiap 3 baris
+            scan_dim = 1.0 - 0.32 * s
+            out[::3] = (out[::3].astype(np.float32) * scan_dim).astype(np.uint8)
+
+            # Garis tracking VHS turun perlahan
+            bar_y = int((t_sec * h * 0.35) % h)
+            bar_h = max(3, int(h * 0.03))
+            y1 = min(h, bar_y + bar_h)
+            out[bar_y:y1] = np.roll(out[bar_y:y1], int(6 * s), axis=1)
+            out[bar_y:y1] = np.clip(out[bar_y:y1].astype(np.int16) + int(32 * s), 0, 255).astype(np.uint8)
+            return out
+
+        if mode == "fisheye":
+            map_x, map_y = self._get_static_maps(h, w, "fisheye", s)
+            return cv2.remap(work, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
+
+        if mode == "swirl":
+            # Sedikit denyut animasi agar pusaran terasa hidup saat video diputar
+            animated_s = float(np.clip(s * (0.9 + 0.12 * math.sin(t_sec * 2.2)), 0.05, 1.0))
+            map_x, map_y = self._get_static_maps(h, w, "swirl", animated_s)
+            return cv2.remap(work, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
+
+        return work
+
+
 class AsciiConverter:
     """Engine konversi frame video ke matriks ASCII/Braille/Kalimat, gambar preview RGB, maupun string ANSI."""
 
@@ -403,6 +551,7 @@ class AsciiConverter:
         self.char_aspect = self._tier_std.char_aspect
         self.packs = self._tier_std.packs
         self._clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+        self.distortion = DistortionEngine()
 
     def _get_tier(self, cols: int) -> _FontTier:
         # Gunakan font lebih kompak saat kolom > 210 agar resolusi 360 kol tetap tajam (QHD) & cepat
@@ -439,12 +588,16 @@ class AsciiConverter:
         config: AsciiConfig,
         max_rows: Optional[int] = None,
         fg_mask: Optional[np.ndarray] = None,
+        t_sec: float = 0.0,
     ) -> Tuple[np.ndarray, np.ndarray]:
         """
         Konversi frame BGR OpenCV menjadi:
         - idx_grid: uint8 array (rows, cols) berisi index karakter / pola Braille
         - rgb_small: uint8 array (rows, cols, 3) berisi warna RGB tiap sel
         """
+        if config.distortion_mode != "none":
+            frame_bgr = self.distortion.apply(frame_bgr, config.distortion_mode, config.distortion_strength, t_sec=t_sec)
+
         h, w = frame_bgr.shape[:2]
         cols, rows = self.compute_grid_size(w, h, config.width, max_rows=max_rows)
         tier = self._get_tier(cols)
@@ -553,6 +706,15 @@ class AsciiConverter:
             mask_grid = cv2.resize(fg_mask, (cols, rows), interpolation=cv2.INTER_AREA)
             idx_grid = np.where(mask_grid >= 0.35, idx_grid, 0).astype(np.uint8)
 
+        # Tambahan korupsi karakter ASCII tipis khusus mode Glitch Cyberpunk
+        if config.distortion_mode == "glitch" and len(pack.chars) > 4:
+            rng = np.random.default_rng(int(t_sec * 18.0) + 99)
+            glitch_prob = 0.012 * float(np.clip(config.distortion_strength, 0.1, 1.0))
+            corrupt_mask = (idx_grid > 0) & (rng.random(idx_grid.shape) < glitch_prob)
+            if np.any(corrupt_mask):
+                rand_idx = rng.integers(max(1, len(pack.chars) // 2), len(pack.chars), size=idx_grid.shape, dtype=np.uint8)
+                idx_grid = np.where(corrupt_mask, rand_idx, idx_grid)
+
         if config.color_mode == "rgb":
             max_ch = np.maximum(rgb_small.max(axis=-1, keepdims=True).astype(np.float32), 48.0)
             vivid = np.clip(rgb_small.astype(np.float32) * (248.0 / max_ch), 0, 255)
@@ -597,6 +759,7 @@ class AsciiConverter:
         frame_bgr: np.ndarray,
         config: AsciiConfig,
         segmenter: Optional[SubjectSegmenter] = None,
+        t_sec: float = 0.0,
     ) -> Tuple[np.ndarray, np.ndarray]:
         """
         Pipeline terpadu untuk UI Preview, Webcam, dan Export Video/GIF.
@@ -606,7 +769,7 @@ class AsciiConverter:
         if config.bg_mode in ("subject_only", "hybrid_bg") and segmenter is not None and segmenter.is_ready:
             fg_mask = segmenter.get_mask(frame_bgr, out_size=(256, 256))
 
-        idx_grid, rgb_small = self.process_frame(frame_bgr, config, fg_mask=fg_mask)
+        idx_grid, rgb_small = self.process_frame(frame_bgr, config, fg_mask=fg_mask, t_sec=t_sec)
         ascii_rgb = self.render_preview_image(idx_grid, rgb_small, config)
 
         if config.bg_mode == "hybrid_bg" and fg_mask is not None:
@@ -715,10 +878,14 @@ def _poll_terminal_key() -> Optional[str]:
     return None
 
 
-def play_video_terminal(video_path: str, config: Optional[AsciiConfig] = None) -> None:
+def play_video_terminal(
+    video_path: str,
+    config: Optional[AsciiConfig] = None,
+    play_audio: bool = True,
+) -> None:
     """
-    Putar video dalam mode ASCII langsung di Terminal dengan sinkronisasi FPS akurat,
-    auto-fit ukuran jendela terminal, dukungan Fokus Subjek AI, dan kontrol interaktif.
+    Putar video dalam mode ASCII langsung di Terminal dengan audio asli sinkron,
+    sinkronisasi FPS akurat, auto-fit ukuran terminal, AI segmentasi, & distorsi live.
     """
     if not os.path.exists(video_path):
         print(f"Error: File video tidak ditemukan -> {video_path}")
@@ -738,6 +905,16 @@ def play_video_terminal(video_path: str, config: Optional[AsciiConfig] = None) -
         if not segmenter.load():
             print(f"Peringatan: Segmentasi tidak aktif ({segmenter.load_error})")
             segmenter = None
+
+    audio_player = None
+    if play_audio:
+        try:
+            from audio_player import VideoAudioPlayer
+
+            audio_player = VideoAudioPlayer(loop=False)
+            audio_player.load_sync(video_path, start_playing=False)
+        except Exception:
+            audio_player = None
 
     _enable_windows_ansi()
 
@@ -769,6 +946,7 @@ def play_video_terminal(video_path: str, config: Optional[AsciiConfig] = None) -
 
     charset_keys = list(CHARSET_PRESETS.keys())
     color_keys = list(COLOR_MODES.keys())
+    dist_keys = list(DISTORTION_MODES.keys())
     paused = False
     last_item: Optional[Tuple[int, np.ndarray]] = None
 
@@ -777,6 +955,8 @@ def play_video_terminal(video_path: str, config: Optional[AsciiConfig] = None) -
 
     start_clock = time.perf_counter()
     pause_started = 0.0
+    if audio_player is not None and audio_player.has_audio:
+        audio_player.play()
 
     try:
         while not stop_event.is_set():
@@ -787,8 +967,18 @@ def play_video_terminal(video_path: str, config: Optional[AsciiConfig] = None) -
                 paused = not paused
                 if paused:
                     pause_started = time.perf_counter()
+                    if audio_player is not None:
+                        audio_player.pause()
                 else:
                     start_clock += time.perf_counter() - pause_started
+                    if audio_player is not None:
+                        audio_player.play()
+            elif key == "m":
+                if audio_player is not None:
+                    audio_player.set_muted(not audio_player.is_muted)
+            elif key == "d":
+                cur = dist_keys.index(cfg.distortion_mode) if cfg.distortion_mode in dist_keys else 0
+                cfg.distortion_mode = dist_keys[(cur + 1) % len(dist_keys)]
             elif key == "c":
                 cur = color_keys.index(cfg.color_mode) if cfg.color_mode in color_keys else 0
                 cfg.color_mode = color_keys[(cur + 1) % len(color_keys)]
@@ -829,20 +1019,29 @@ def play_video_terminal(video_path: str, config: Optional[AsciiConfig] = None) -
 
             render_cfg = replace(cfg, width=max_cols)
             fg_mask = segmenter.get_mask(frame, out_size=(256, 256)) if segmenter is not None else None
-            idx_grid, rgb_small = converter.process_frame(frame, render_cfg, max_rows=max_rows, fg_mask=fg_mask)
+            idx_grid, rgb_small = converter.process_frame(
+                frame,
+                render_cfg,
+                max_rows=max_rows,
+                fg_mask=fg_mask,
+                t_sec=f_idx / max(1.0, fps),
+            )
             ansi_art = converter.frame_to_ansi(idx_grid, rgb_small, render_cfg)
 
             cur_sec = int(f_idx / fps)
             tot_sec = int(total_frames / fps) if total_frames > 0 else 0
             status_icon = "⏸ PAUSED" if paused else "▶ PLAYING"
+            audio_tag = ""
+            if audio_player is not None and audio_player.has_audio:
+                audio_tag = " | 🔇 Bisu" if audio_player.is_muted else " | 🔊 Audio"
             color_lbl = COLOR_MODES[cfg.color_mode][0]
-            style_lbl = CHARSET_PRESETS[cfg.charset_key][0]
+            dist_tag = f" | {DISTORTION_MODES[cfg.distortion_mode]}" if cfg.distortion_mode != "none" else ""
             hud = (
                 f" {status_icon} {cur_sec // 60:02d}:{cur_sec % 60:02d}"
                 f"/{tot_sec // 60:02d}:{tot_sec % 60:02d}"
                 f" | {idx_grid.shape[1]}x{idx_grid.shape[0]}"
-                f" | {color_lbl} | {style_lbl}"
-                f" | [Spasi] Jeda [C] Warna [S] Karakter [I] Invert [Q] Keluar"
+                f" | {color_lbl}{dist_tag}{audio_tag}"
+                f" | [Spasi] Jeda [M] Bisu [D] Distorsi [C] Warna [S] Karakter [Q] Keluar"
             )
             hud = hud[:max_cols].ljust(max_cols)
 
@@ -864,6 +1063,8 @@ def play_video_terminal(video_path: str, config: Optional[AsciiConfig] = None) -
     finally:
         stop_event.set()
         cap.release()
+        if audio_player is not None:
+            audio_player.close()
         if segmenter is not None:
             segmenter.close()
         sys.stdout.write("\x1b[0m\x1b[?25h\x1b[?1049l")

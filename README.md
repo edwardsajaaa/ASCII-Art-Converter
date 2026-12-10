@@ -4,9 +4,15 @@ Aplikasi Python profesional namun tetap simpel untuk mengubah **Video** maupun *
 
 ## Fitur Utama
 
-1. **Simple Dark UI + Live Preview Real-Time**
+1. **Simple Dark UI + Live Preview Real-Time + Audio Asli Sinkron**
    - Pilih video atau aktifkan **Webcam Live** (termasuk rekam langsung ke `.mp4`).
+   - **Putar dengan Audio Asli**: Suara asli video ikut diputar secara sinkron di UI maupun Terminal, lengkap dengan tombol **🔊 Audio / 🔇 Bisu**, slider volume, dan sinkronisasi saat *seek/pause/loop*.
    - Mode **Split Preview** untuk membandingkan Video/Webcam Asli vs hasil ASCII secara berdampingan.
+2. **5 Efek Distorsi Real-Time (Preview, Webcam, Terminal & Export)**
+   - **Glitch Cyberpunk**: Sobekan blok scanline horizontal, *RGB chromatic split*, dan korupsi karakter ASCII digital.
+   - **Gelombang (Wave)**: Riak distorsi gelombang cair sinusoidal animasi.
+   - **CRT / VHS Retro**: Lengkung tabung layar monitor tua, garis *scanlines*, dan *tracking bar* VHS.
+   - **Fisheye (Cembung)** & **Pusaran (Spiral)**: Distorsi lensa cembung & pusaran artistik (dengan slider **Intensitas Distorsi `10%–100%`**).
 2. **Export Video `.mp4` (H.264 + Audio) & Animasi `.gif`**
    - Render satu-jalan (*single-pass*) langsung melalui FFmpeg (`libx264` + `yuv420p` + `+faststart`) sehingga kompatibel di Windows Media Player, WhatsApp, Browser, dan media sosial.
    - Mempertahankan **audio asli video** pada format `.mp4`, atau membuat `.gif` tajam dengan palet adaptif (`palettegen/paletteuse`).
@@ -50,6 +56,9 @@ python video_to_ascii.py contoh_video.mp4
 # Export ke MP4 Ultra-HD Braille (resolusi 2x4 sub-piksel)
 python video_to_ascii.py contoh_video.mp4 --export hasil_braille.mp4 --style braille --width 240 --color rgb
 
+# Export ke MP4 dengan efek Glitch Cyberpunk + Ultra-HD Braille + audio asli
+python video_to_ascii.py contoh_video.mp4 --export hasil_glitch.mp4 --style braille --width 220 --distortion glitch --dist-strength 0.7
+
 # Export ke MP4 berisi Kalimat Kustom pilihanmu sendiri
 python video_to_ascii.py contoh_video.mp4 --export hasil_kalimat.mp4 --style kalimat --width 200 --text "BELAJAR PYTHON SERU - "
 
@@ -68,8 +77,9 @@ python video_to_ascii.py contoh_video.mp4 --terminal --color rgb --style detail
 
 ## Struktur Proyek
 
-- `video_to_ascii.py` — Aplikasi utama (UI Studio, Webcam Live, dialog Export, dan CLI).
-- `ascii_engine.py` — Mesin konversi ASCII vektorisasi NumPy/OpenCV, AI `SubjectSegmenter`, Glyph Atlas renderer, dan pemutar terminal.
+- `video_to_ascii.py` — Aplikasi utama (UI Studio, Webcam Live, kontrol Audio, Efek Distorsi, dialog Export, dan CLI).
+- `ascii_engine.py` — Mesin konversi ASCII/Braille/Kalimat, `DistortionEngine`, AI `SubjectSegmenter`, Glyph Atlas renderer, dan pemutar terminal.
+- `audio_player.py` — Pemutar audio asli video berbasis FFmpeg + `sounddevice` dengan sinkronisasi *seek/pause/loop*.
 - `exporter.py` — Pipeline ekspor `.mp4` (H.264 + audio muxing), `.gif` adaptif, dan perekam webcam real-time.
 - `selfie_segmenter.tflite` — Model AI TFLite lokal untuk segmentasi subjek/latar belakang.
 - `requirements.txt` — Daftar dependensi Python.

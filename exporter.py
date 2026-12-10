@@ -139,7 +139,9 @@ def export_video_ascii(
         if not ret or first_frame is None:
             return ExportResult(False, options.output_path, error="Video kosong atau tidak dapat dibaca.")
 
-        first_composed, first_grid = converter.render_composed_frame(first_frame, export_cfg, segmenter=segmenter)
+        first_composed, first_grid = converter.render_composed_frame(
+            first_frame, export_cfg, segmenter=segmenter, t_sec=0.0
+        )
         if options.split_view:
             first_composed = _compose_split_export(first_frame, first_composed, first_grid.shape)
         first_composed = _ensure_even_rgb(first_composed)
@@ -237,7 +239,9 @@ def export_video_ascii(
                 break
             src_idx += 1
 
-            composed, grid = converter.render_composed_frame(frame, export_cfg, segmenter=segmenter)
+            composed, grid = converter.render_composed_frame(
+                frame, export_cfg, segmenter=segmenter, t_sec=src_idx / max(1.0, fps)
+            )
             if options.split_view:
                 composed = _compose_split_export(frame, composed, grid.shape)
             composed = _ensure_even_rgb(composed)
