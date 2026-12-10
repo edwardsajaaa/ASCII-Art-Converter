@@ -38,6 +38,7 @@ from ascii_engine import (
     COLOR_MODES,
     DEFAULT_CUSTOM_TEXT,
     DISTORTION_MODES,
+    TEXT_MOTION_MODES,
     AsciiConfig,
     AsciiConverter,
     SubjectSegmenter,
@@ -360,6 +361,8 @@ class VideoToAsciiApp:
         self.bg_key_to_label = dict(BG_MODES)
         self.dist_label_to_key = {v: k for k, v in DISTORTION_MODES.items()}
         self.dist_key_to_label = dict(DISTORTION_MODES)
+        self.motion_label_to_key = {v: k for k, v in TEXT_MOTION_MODES.items()}
+        self.motion_key_to_label = dict(TEXT_MOTION_MODES)
 
         self._setup_styles()
         self._build_ui()
@@ -759,6 +762,21 @@ class VideoToAsciiApp:
         )
         self.entry_custom_text.pack(fill=tk.X, ipady=4, padx=6)
 
+        ttk.Label(self.kalimat_bar, text="Gerakan:", style="Ctrl.TLabel").pack(side=tk.LEFT, padx=(12, 6))
+        self.var_text_motion = tk.StringVar(
+            value=self.motion_key_to_label.get(self.config.text_motion, TEXT_MOTION_MODES["scroll_left"])
+        )
+        cb_motion = ttk.Combobox(
+            self.kalimat_bar,
+            textvariable=self.var_text_motion,
+            values=list(self.motion_label_to_key.keys()),
+            state="readonly",
+            style="Dark.TCombobox",
+            width=18,
+        )
+        cb_motion.pack(side=tk.LEFT)
+        cb_motion.bind("<<ComboboxSelected>>", self._on_dropdown_change)
+
         if self.config.charset_key != "kalimat":
             self.kalimat_bar.grid_remove()
 
@@ -1121,6 +1139,7 @@ class VideoToAsciiApp:
         new_bg = self.bg_label_to_key.get(self.var_bg.get(), "normal")
         self.config.bg_mode = new_bg
         self.config.distortion_mode = self.dist_label_to_key.get(self.var_dist.get(), "none")
+        self.config.text_motion = self.motion_label_to_key.get(self.var_text_motion.get(), "scroll_left")
 
         if self.config.charset_key == "kalimat":
             self.kalimat_bar.grid()
@@ -1188,6 +1207,8 @@ class VideoToAsciiApp:
             str(self.config.distortion_strength),
             "--text",
             self.config.custom_text or DEFAULT_CUSTOM_TEXT,
+            "--text-motion",
+            self.config.text_motion,
         ]
         if not self.config.enhance:
             cmd.append("--no-enhance")
@@ -1409,6 +1430,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--color", choices=list(COLOR_MODES.keys()), default="rgb", help="Mode warna.")
     parser.add_argument("--style", choices=list(CHARSET_PRESETS.keys()), default="detail", help="Gaya karakter.")
     parser.add_argument("--text", default=DEFAULT_CUSTOM_TEXT, help="Kalimat kustom untuk mode --style kalimat.")
+    parser.add_argument(
+        "--text-motion",
+        choices=list(TEXT_MOTION_MODES.keys()),
+        default="scroll_left",
+        help="Animasi gerakan kalimat kustom: scroll_left, scroll_right, rain_down, diagonal, static.",
+    )
     parser.add_argument("--bg", choices=list(BG_MODES.keys()), default="normal", help="Efek latar AI.")
     parser.add_argument(
         "--distortion",
@@ -1435,6 +1462,7 @@ def main() -> None:
         distortion_mode=args.distortion,
         distortion_strength=max(0.05, min(1.0, args.dist_strength)),
         custom_text=args.text,
+        text_motion=args.text_motion,
         enhance=not args.no_enhance,
         invert=args.invert,
         speed=args.speed,

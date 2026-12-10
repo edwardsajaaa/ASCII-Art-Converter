@@ -24,7 +24,7 @@ Aplikasi Python profesional namun tetap simpel untuk mengubah **Video** maupun *
 4. **Kualitas Visual Ultra-Detail (Hingga 360 Kolom + Braille 2×4 + Kalimat Kustom)**
    - **Slider Resolusi Tinggi (`60–360 kol`)**: Mendukung hingga ~40.000 karakter per frame dengan *dual-tier font scaling* otomatis.
    - **Ultra-HD Braille (`2×4` sub-piksel)**: Memadatkan **8× lebih banyak piksel** per sel karakter menggunakan *Bayer 4×4 ordered dithering* sehingga detail wajah, garis tipis, dan gradasi hampir setajam video asli.
-   - **Mode Kalimat Kustom (Teks)**: Isi video langsung dengan **kalimat/kata pilihanmu sendiri** (font *Consolas Bold* + modulasi cahaya 256-level & *ambient glow* tipis).
+   - **Mode Kalimat Kustom (Teks Bergerak)**: Isi video langsung dengan **kalimat/kata pilihanmu sendiri** (font *Consolas Bold* + modulasi cahaya 256-level & *ambient glow* tipis) dengan 5 pilihan gerakan: `Jalan Kiri (←)`, `Jalan Kanan (→)`, `Hujan Matrix (↓)`, `Diagonal (↘)`, atau `Diam`.
    - **Auto-HD + Perceptual Density LUT**: Kalibrasi kepadatan piksel nyata pada font `Consolas`, *CLAHE local contrast*, *unsharp mask*, dan *chromatic normalization*.
    - 4 Mode Warna (`Warna Asli RGB`, `Putih Klasik`, `Matrix Hijau`, `Retro Amber`) & 6 Gaya Karakter (`Halus`, `Ultra-HD Braille`, `Kalimat Kustom`, `Blok ░▒▓█`, `Standar`, `Minimalis`).
 5. **Mode Terminal Bebas Flicker/Ghosting**

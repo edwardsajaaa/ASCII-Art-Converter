@@ -93,6 +93,14 @@ DISTORTION_MODES: Dict[str, str] = {
     "swirl": "Pusaran (Spiral)",
 }
 
+TEXT_MOTION_MODES: Dict[str, str] = {
+    "scroll_left": "Jalan Kiri (←)",
+    "scroll_right": "Jalan Kanan (→)",
+    "rain_down": "Hujan Matrix (↓)",
+    "diagonal": "Diagonal (↘)",
+    "static": "Diam (Statis)",
+}
+
 
 @dataclass
 class AsciiConfig:
@@ -105,6 +113,7 @@ class AsciiConfig:
     distortion_mode: str = "none"
     distortion_strength: float = 0.55
     custom_text: str = DEFAULT_CUSTOM_TEXT
+    text_motion: str = "scroll_left"
     enhance: bool = True
     invert: bool = False
     speed: float = 1.0
@@ -676,8 +685,27 @@ class AsciiConverter:
                 [pack.char_to_idx.get(ch, pack.char_to_idx.get(" ", 0)) for ch in raw_phrase],
                 dtype=np.uint8,
             )
-            total_cells = rows * cols
-            tiled = np.resize(seq_indices, total_cells).reshape(rows, cols)
+            n_seq = max(1, len(seq_indices))
+            rr, cc = np.ogrid[:rows, :cols]
+            motion = config.text_motion
+            step = int(round(t_sec * 12.0))  # ~12 karakter/detik agar nyaman dibaca & mulus
+
+            if motion == "scroll_left":
+                pos = (rr * cols + cc + step) % n_seq
+            elif motion == "scroll_right":
+                pos = (rr * cols + cc - step) % n_seq
+            elif motion == "rain_down":
+                # Tiap kolom jatuh ke bawah dengan fase organik & kecepatan bervariasi ala hujan Matrix
+                col_idx = np.arange(cols, dtype=np.int32)
+                col_phase = (col_idx * 13 + (col_idx * col_idx) * 3) % n_seq
+                col_step = step * (1 + (col_idx % 2))
+                pos = (rr - col_phase[None, :] - col_step[None, :]) % n_seq
+            elif motion == "diagonal":
+                pos = (rr * 2 + cc - step) % n_seq
+            else:  # static
+                pos = (rr * cols + cc) % n_seq
+
+            tiled = seq_indices[pos]
 
             # Area sangat gelap atau background terhapus dibuat spasi kosong agar siluet super tajam
             visible_mask = gray >= 16
