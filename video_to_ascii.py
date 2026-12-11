@@ -1,5 +1,5 @@
 """
-Video & Photo to ASCII — Professional Studio (UI Minimalis, Webcam AI, Audio, Distorsi & CLI).
+Video & Photo to ASCII - Professional Studio (UI Minimalis, Webcam AI, Audio, Distorsi & CLI).
 
 Contoh penggunaan:
   python video_to_ascii.py                                       # Buka UI Studio
@@ -268,7 +268,7 @@ class VideoToAsciiApp:
 
     def __init__(self, root: tk.Tk, initial_media: Optional[str] = None, initial_config: Optional[AsciiConfig] = None):
         self.root = root
-        self.root.title("Video to ASCII — Professional Studio")
+        self.root.title("Video to ASCII - Professional Studio")
         self.root.geometry("1180x760")
         self.root.minsize(960, 600)
         self.root.configure(bg=PALETTE["bg"])
@@ -956,7 +956,7 @@ def play_video_ascii(video_path: str) -> None:
 
 
 def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Video & Photo to ASCII Studio — UI, Webcam AI, Audio, Distorsi & Exporter.")
+    p = argparse.ArgumentParser(description="Video & Photo to ASCII Studio - UI, Webcam AI, Audio, Distorsi & Exporter.")
     p.add_argument("video", nargs="?", default=None, help="Path file video/foto opsional.")
     p.add_argument("--terminal", "-t", action="store_true", help="Putar/tampilkan langsung di terminal.")
     p.add_argument("--export", "-o", default=None, help="Export langsung ke .mp4/.gif/.png/.txt.")

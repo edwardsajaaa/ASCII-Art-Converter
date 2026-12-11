@@ -1,6 +1,6 @@
 """
 Core engine untuk konversi Video/Foto/Webcam ke ASCII Art, Ultra-HD Braille (2x4),
-& Kalimat Kustom Bergerak — lengkap dengan AI Segmentasi, 5 Efek Distorsi, dan Terminal Player.
+& Kalimat Kustom Bergerak - lengkap dengan AI Segmentasi, 5 Efek Distorsi, dan Terminal Player.
 """
 
 from __future__ import annotations

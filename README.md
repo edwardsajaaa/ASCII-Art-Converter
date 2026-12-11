@@ -1,6 +1,6 @@
-# Video & Photo to ASCII — Professional Studio
+# Video & Photo to ASCII - Professional Studio
 
-Aplikasi Python lintas platform (**Windows & macOS**) yang ringan, efisien RAM, namun tetap simpel untuk mengubah **Video**, **Foto/Gambar (`.jpg`, `.png`, `.webp`)**, maupun **Live Webcam** menjadi **ASCII Art** berkualitas tinggi — lengkap dengan **Audio Asli Sinkron**, **5 Efek Distorsi Real-Time**, **AI Segmentasi Subjek/Latar**, **Ultra-HD Braille (2×4)**, **Kalimat Kustom Bergerak**, **Export `.mp4`/`.gif`/`.png`/`.txt`**, serta **Pemutar Terminal TrueColor**.
+Aplikasi Python lintas platform (**Windows & macOS**) yang ringan, efisien RAM, namun tetap simpel untuk mengubah **Video**, **Foto/Gambar (`.jpg`, `.png`, `.webp`)**, maupun **Live Webcam** menjadi **ASCII Art** berkualitas tinggi, lengkap dengan **Audio Asli Sinkron**, **5 Efek Distorsi Real-Time**, **AI Segmentasi Subjek/Latar**, **Ultra-HD Braille (2×4)**, **Kalimat Kustom Bergerak**, **Export `.mp4`/`.gif`/`.png`/`.txt`**, serta **Pemutar Terminal TrueColor**.
 
 ---
 
@@ -8,8 +8,8 @@ Aplikasi Python lintas platform (**Windows & macOS**) yang ringan, efisien RAM, 
 
 1. [Fitur Utama](#fitur-utama)
 2. [Persyaratan Sistem](#persyaratan-sistem)
-3. [Panduan Instalasi — Windows](#panduan-instalasi--windows)
-4. [Panduan Instalasi — macOS](#panduan-instalasi--macos)
+3. [Panduan Instalasi (Windows)](#panduan-instalasi-windows)
+4. [Panduan Instalasi (macOS)](#panduan-instalasi-macos)
 5. [Panduan Menggunakan UI Studio (Langkah demi Langkah)](#panduan-menggunakan-ui-studio-langkah-demi-langkah)
 6. [Panduan Mode Terminal & CLI](#panduan-mode-terminal--cli)
 7. [Struktur Proyek](#struktur-proyek)
@@ -32,7 +32,7 @@ Aplikasi Python lintas platform (**Windows & macOS**) yang ringan, efisien RAM, 
    - **Ultra-HD Braille (`2×4` sub-piksel)**: memberi **8× lebih banyak titik piksel** per sel dengan *Bayer 4×4 dithering*.
    - **Kalimat Kustom Bergerak**: isi gambar/video dengan kalimat pilihanmu sendiri (*Consolas/Menlo Bold* + gradasi cahaya 256-level) dengan 6 animasi: `Jalan Kiri (←)`, `Jalan Kanan (→)`, `Hujan Matrix (↓)`, `Naik-Turun (↑↓)`, `Diagonal (↘)`, dan `Diam`.
    - **Auto-HD + Perceptual Density LUT**: kalibrasi kepadatan piksel nyata pada font monospace, *CLAHE local contrast*, dan penajaman tepi.
-   - 7 Mode Warna dengan **Gradasi Halus 256-Level & Bilinear Shading**: `Warna Asli RGB` (tone-curve sinematik), `Putih Klasik`, `Matrix Hijau`, `Retro Amber`, `Gradasi Cyberpunk`, `Gradasi Sunset`, dan `Gradasi Aurora` — serta 6 Gaya Karakter (`Halus`, `Ultra-HD Braille`, `Kalimat Kustom`, `Blok ░▒▓█`, `Standar`, `Minimalis`).
+   - 7 Mode Warna dengan **Gradasi Halus 256-Level & Bilinear Shading**: `Warna Asli RGB` (tone-curve sinematik), `Putih Klasik`, `Matrix Hijau`, `Retro Amber`, `Gradasi Cyberpunk`, `Gradasi Sunset`, dan `Gradasi Aurora`, serta 6 Gaya Karakter (`Halus`, `Ultra-HD Braille`, `Kalimat Kustom`, `Blok ░▒▓█`, `Standar`, `Minimalis`).
 4. **5 Efek Distorsi Real-Time**
    - `Glitch Cyberpunk` (sobekan scanline + *RGB split* + korupsi karakter), `Gelombang (Wave)`, `CRT / VHS Retro`, `Fisheye (Cembung)`, dan `Pusaran (Spiral)` lengkap dengan slider **Intensitas Distorsi (`10%–100%`)**.
 5. **AI Efek Latar (`selfie_segmenter.tflite` + MediaPipe)**
@@ -49,12 +49,12 @@ Aplikasi Python lintas platform (**Windows & macOS**) yang ringan, efisien RAM, 
 
 - **Sistem Operasi**: Windows 10/11 (64-bit) atau macOS 12+ (Intel maupun Apple Silicon M1/M2/M3/M4).
 - **Python**: Versi **3.9 – 3.13** (disarankan **Python 3.11 atau 3.12** untuk kompatibilitas terbaik MediaPipe & OpenCV).
-- **FFmpeg**: **Tidak perlu install manual** — sudah otomatis dibundel oleh paket `imageio-ffmpeg`.
+- **FFmpeg**: **Tidak perlu install manual** (sudah otomatis dibundel oleh paket `imageio-ffmpeg`).
 - **File Model AI**: Pastikan file `selfie_segmenter.tflite` tetap berada di dalam folder utama proyek agar fitur **Efek Latar (AI)** dapat berjalan.
 
 ---
 
-## Panduan Instalasi — Windows
+## Panduan Instalasi (Windows)
 
 Ikuti langkah berikut dari awal sampai aplikasi berjalan di **Windows 10/11**:
 
@@ -96,13 +96,13 @@ pip install -r requirements.txt
 ```powershell
 python video_to_ascii.py
 ```
-Jendela **Video to ASCII — Professional Studio** akan langsung terbuka dengan animasi **Mode Demo Live**.
+Jendela **Video to ASCII - Professional Studio** akan langsung terbuka dengan animasi **Mode Demo Live**.
 
 *(Untuk menutup virtual environment setelah selesai memakai program, ketik `deactivate`).*
 
 ---
 
-## Panduan Instalasi — macOS
+## Panduan Instalasi (macOS)
 
 Ikuti langkah berikut dari awal sampai aplikasi berjalan di **macOS (Intel & Apple Silicon M1/M2/M3/M4)**:
 
@@ -153,7 +153,7 @@ Jika kamu ingin memakai tombol **Webcam Live** di macOS:
 ```bash
 python video_to_ascii.py
 ```
-Jendela **Video to ASCII — Professional Studio** akan langsung terbuka.
+Jendela **Video to ASCII - Professional Studio** akan langsung terbuka.
 
 *(Setelah selesai menggunakan aplikasi, tutup jendela lalu ketik `deactivate` di Terminal untuk keluar dari virtual environment).*
 
@@ -174,22 +174,22 @@ Jendela **Video to ASCII — Professional Studio** akan langsung terbuka.
 ### 3. Mengatur Kualitas & Efek Visual (Panel Bawah)
 - **`Detail / Lebar` (`60–360 kol`)**: Makin besar angkanya, makin rapat karakter dan makin tajam detail gambar.
 - **`Kontras` (`0.50x–2.40x`)**: Menyesuaikan ketajaman terang/gelap video.
-- **`Mode Warna`**: Pilih antara `Warna Asli (RGB)`, `Putih Klasik`, `Matrix Hijau`, `Retro Amber`, `Gradasi Cyberpunk`, `Gradasi Sunset`, atau `Gradasi Aurora` — seluruhnya memakai gradasi 256-level & interpolasi warna halus.
+- **`Mode Warna`**: Pilih antara `Warna Asli (RGB)`, `Putih Klasik`, `Matrix Hijau`, `Retro Amber`, `Gradasi Cyberpunk`, `Gradasi Sunset`, atau `Gradasi Aurora` (seluruhnya memakai gradasi 256-level & interpolasi warna halus).
 - **`Gaya Karakter`**:
-  - `Halus (Detail Tinggi)` — 95 karakter terkalibrasi, cocok untuk umum.
-  - `Ultra-HD Braille (2x4)` — detail ekstra tajam (8× sub-piksel).
-  - `Kalimat Kustom (Teks)` — otomatis memunculkan kolom **`Isi Kalimat`** dan dropdown **`Gerakan`** (`Jalan Kiri`, `Jalan Kanan`, `Hujan Matrix`, `Naik-Turun`, `Diagonal`, `Diam`). Ketik teks bebas dan lihat hasilnya langsung berubah *live*!
+  - `Halus (Detail Tinggi)`: 95 karakter terkalibrasi, cocok untuk umum.
+  - `Ultra-HD Braille (2x4)`: detail ekstra tajam (8× sub-piksel).
+  - `Kalimat Kustom (Teks)`: otomatis memunculkan kolom **`Isi Kalimat`** dan dropdown **`Gerakan`** (`Jalan Kiri`, `Jalan Kanan`, `Hujan Matrix`, `Naik-Turun`, `Diagonal`, `Diam`). Ketik teks bebas dan lihat hasilnya langsung berubah *live*!
   - `Blok Modern (░▒▓█)`, `Standar Klasik`, `Minimalis`.
 - **`Efek Latar (AI)`**:
-  - `Normal (Penuh)` — seluruh layar menjadi ASCII.
-  - `Fokus Subjek (Hapus BG)` — hanya orang/subjek yang tampil dalam ASCII.
-  - `Hybrid (BG ASCII)` — orang tetap video asli, latar belakang berubah menjadi ASCII.
+  - `Normal (Penuh)`: seluruh layar menjadi ASCII.
+  - `Fokus Subjek (Hapus BG)`: hanya orang/subjek yang tampil dalam ASCII.
+  - `Hybrid (BG ASCII)`: orang tetap video asli, latar belakang berubah menjadi ASCII.
   *(Saat pertama kali dipilih, model AI `selfie_segmenter.tflite` dimuat otomatis di latar belakang ~2–3 detik, lalu langsung aktif).*
 - **`Efek Distorsi`**: Pilih `Glitch Cyberpunk`, `Gelombang (Wave)`, `CRT / VHS Retro`, `Fisheye (Cembung)`, atau `Pusaran (Spiral)`. Saat aktif, slider **`Intensitas Distorsi` (`10%–100%`)** akan muncul otomatis.
 - **3 Opsi Cepat (Baris Paling Bawah)**:
-  - `Auto-HD (Tajamkan Detail)` — aktifkan *CLAHE* & penajaman kontur.
-  - `Split Preview (Asli vs ASCII)` — tampilkan perbandingan berdampingan atau hilangkan centang untuk tampilan ASCII penuh.
-  - `Invert Terang/Gelap` — balik intensitas cahaya.
+  - `Auto-HD (Tajamkan Detail)`: aktifkan *CLAHE* & penajaman kontur.
+  - `Split Preview (Asli vs ASCII)`: tampilkan perbandingan berdampingan atau hilangkan centang untuk tampilan ASCII penuh.
+  - `Invert Terang/Gelap`: balik intensitas cahaya.
 
 ### 4. Menyimpan & Mengekspor Hasil
 - **Simpan 1 Frame (Snapshot)**: Klik **`Simpan Frame`** untuk menyimpan frame saat ini sebagai gambar **`.png`** atau teks murni **`.txt`**.
@@ -207,7 +207,7 @@ Jendela **Video to ASCII — Professional Studio** akan langsung terbuka.
 
 ## Panduan Mode Terminal & CLI
 
-Selain lewat UI, program dapat dijalankan langsung lewat **PowerShell (Windows)** maupun **Terminal (macOS)** — baik untuk memutar langsung di terminal maupun *headless export* tanpa membuka jendela UI.
+Selain lewat UI, program dapat dijalankan langsung lewat **PowerShell (Windows)** maupun **Terminal (macOS)**, baik untuk memutar langsung di terminal maupun *headless export* tanpa membuka jendela UI.
 
 *(Pastikan `.venv` sudah aktif sebelum menjalankan perintah di bawah).*
 
@@ -293,12 +293,12 @@ python video_to_ascii.py foto_saya.jpg --export foto_matrix.gif --style kalimat 
 
 ## Struktur Proyek
 
-- `video_to_ascii.py` — Aplikasi utama (UI Studio, Webcam Live, kontrol Audio, Efek Distorsi, dialog Export, dan CLI).
-- `ascii_engine.py` — Mesin konversi ASCII/Braille/Kalimat, `DistortionEngine`, AI `SubjectSegmenter`, Glyph Atlas renderer, dan pemutar terminal.
-- `audio_player.py` — Pemutar audio streaming FFmpeg + `sounddevice` (master clock bebas putus, RAM konstan ~1 MB).
-- `exporter.py` — Pipeline ekspor FFmpeg terpadu untuk `.mp4` (H.264 + audio), `.gif`, `.png`, `.txt`, dan perekam webcam.
-- `selfie_segmenter.tflite` — Model AI TFLite lokal untuk segmentasi subjek/latar belakang.
-- `requirements.txt` — Daftar pustaka Python yang diperlukan.
+- `video_to_ascii.py`: Aplikasi utama (UI Studio, Webcam Live, kontrol Audio, Efek Distorsi, dialog Export, dan CLI).
+- `ascii_engine.py`: Mesin konversi ASCII/Braille/Kalimat, `DistortionEngine`, AI `SubjectSegmenter`, Glyph Atlas renderer, dan pemutar terminal.
+- `audio_player.py`: Pemutar audio streaming FFmpeg + `sounddevice` (master clock bebas putus, RAM konstan ~1 MB).
+- `exporter.py`: Pipeline ekspor FFmpeg terpadu untuk `.mp4` (H.264 + audio), `.gif`, `.png`, `.txt`, dan perekam webcam.
+- `selfie_segmenter.tflite`: Model AI TFLite lokal untuk segmentasi subjek/latar belakang.
+- `requirements.txt`: Daftar pustaka Python yang diperlukan.
 
 ---
 
