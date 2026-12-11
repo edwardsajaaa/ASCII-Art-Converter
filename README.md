@@ -232,16 +232,16 @@ python video_to_ascii.py contoh_video.mp4 --terminal --no-audio
 python video_to_ascii.py foto_saya.jpg --terminal --style braille --color rgb
 ```
 
-**Kontrol Keyboard Saat Mode Terminal:**
-- `Spasi` : Jeda / Lanjutkan *(Windows)*
-- `M` : Mute / Unmute Audio *(Windows)*
-- `D` : Ganti Efek Distorsi *(Windows)*
-- `C` : Ganti Mode Warna *(Windows)*
-- `S` : Ganti Gaya Karakter *(Windows)*
-- `E` : Nyalakan / Matikan Auto-HD *(Windows)*
-- `I` : *Invert* Terang/Gelap *(Windows)*
-- `+` / `-` : Tambah / kurangi kontras *(Windows)*
-- `Q` / `Esc` *(Windows)* atau **`Ctrl + C`** *(Windows & macOS)* : Keluar bersih.
+**Kontrol Keyboard Saat Mode Terminal (Windows & macOS):**
+- `Spasi` : Jeda / Lanjutkan (*Pause / Play*)
+- `M` : Mute / Unmute Audio
+- `D` : Ganti Efek Distorsi
+- `C` : Ganti Mode Warna
+- `S` : Ganti Gaya Karakter
+- `E` : Nyalakan / Matikan Auto-HD
+- `I` : *Invert* Terang/Gelap
+- `+` / `-` : Tambah / kurangi kontras
+- `Q`, `Esc`, atau `Ctrl + C` : Keluar bersih.
 
 ### 3. Export Langsung Tanpa UI (`--export`)
 ```bash

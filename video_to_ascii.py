@@ -15,6 +15,7 @@ import ctypes
 import gc
 import math
 import os
+import shlex
 import subprocess
 import sys
 import threading
@@ -45,6 +46,10 @@ from ascii_engine import (
 )
 from audio_player import VideoAudioPlayer
 from exporter import ExportOptions, ExportResult, LiveWebcamRecorder, export_image_ascii, export_video_ascii
+
+IS_MAC = sys.platform == "darwin"
+UI_FONT = "Helvetica Neue" if IS_MAC else ("Segoe UI" if os.name == "nt" else "DejaVu Sans")
+MONO_FONT = "Menlo" if IS_MAC else ("Consolas" if os.name == "nt" else "DejaVu Sans Mono")
 
 PALETTE = {
     "bg": "#0f1117",
@@ -236,8 +241,19 @@ class ExportDialog(tk.Toplevel):
             messagebox.showerror("Export Gagal", res.error or "Terjadi kesalahan saat ekspor.", parent=self)
 
     def _open_dir(self) -> None:
-        if self.last_out and os.path.exists(self.last_out) and os.name == "nt":
-            os.startfile(os.path.dirname(os.path.abspath(self.last_out)))
+        if not self.last_out or not os.path.exists(self.last_out):
+            return
+        abs_path = os.path.abspath(self.last_out)
+        folder = os.path.dirname(abs_path)
+        try:
+            if os.name == "nt":
+                os.startfile(folder)
+            elif IS_MAC:
+                subprocess.Popen(["open", "-R", abs_path])
+            else:
+                subprocess.Popen(["xdg-open", folder])
+        except Exception:
+            pass
 
     def _on_close(self) -> None:
         if self.running:
@@ -311,24 +327,24 @@ class VideoToAsciiApp:
         c = PALETTE
         st.configure("Card.TFrame", background=c["card"])
         for name, fg, font in [
-            ("Title.TLabel", c["fg"], ("Segoe UI", 11, "bold")),
-            ("File.TLabel", c["muted"], ("Segoe UI", 9)),
-            ("Ctrl.TLabel", c["fg"], ("Segoe UI", 9)),
-            ("Value.TLabel", "#60a5fa", ("Consolas", 9, "bold")),
-            ("StatusOK.TLabel", "#34d399", ("Segoe UI", 9)),
-            ("StatusWarn.TLabel", "#fbbf24", ("Segoe UI", 9)),
+            ("Title.TLabel", c["fg"], (UI_FONT, 12 if IS_MAC else 11, "bold")),
+            ("File.TLabel", c["muted"], (UI_FONT, 10 if IS_MAC else 9)),
+            ("Ctrl.TLabel", c["fg"], (UI_FONT, 10 if IS_MAC else 9)),
+            ("Value.TLabel", "#60a5fa", (MONO_FONT, 10 if IS_MAC else 9, "bold")),
+            ("StatusOK.TLabel", "#34d399", (UI_FONT, 10 if IS_MAC else 9)),
+            ("StatusWarn.TLabel", "#fbbf24", (UI_FONT, 10 if IS_MAC else 9)),
         ]:
             st.configure(name, background=c["card"], foreground=fg, font=font)
 
         for name, bg, hov, fg, pad, font in [
-            ("Accent.TButton", c["accent"], c["accent_h"], "#ffffff", (12, 7), ("Segoe UI", 9, "bold")),
-            ("Danger.TButton", c["danger"], c["danger_h"], "#ffffff", (12, 7), ("Segoe UI", 9, "bold")),
-            ("Secondary.TButton", c["sec"], c["sec_h"], c["fg"], (11, 7), ("Segoe UI", 9)),
+            ("Accent.TButton", c["accent"], c["accent_h"], "#ffffff", (12, 7), (UI_FONT, 10 if IS_MAC else 9, "bold")),
+            ("Danger.TButton", c["danger"], c["danger_h"], "#ffffff", (12, 7), (UI_FONT, 10 if IS_MAC else 9, "bold")),
+            ("Secondary.TButton", c["sec"], c["sec_h"], c["fg"], (11, 7), (UI_FONT, 10 if IS_MAC else 9)),
         ]:
             st.configure(name, background=bg, foreground=fg, borderwidth=0, focusthickness=0, padding=pad, font=font)
             st.map(name, background=[("active", hov), ("pressed", hov)])
 
-        st.configure("Dark.TCheckbutton", background=c["card"], foreground=c["fg"], font=("Segoe UI", 9))
+        st.configure("Dark.TCheckbutton", background=c["card"], foreground=c["fg"], font=(UI_FONT, 10 if IS_MAC else 9))
         st.map("Dark.TCheckbutton", background=[("active", c["card"])], foreground=[("active", "#ffffff")])
         st.configure("Dark.Horizontal.TScale", background=c["card"], troughcolor="#252b3b", borderwidth=0, sliderthickness=14)
         st.configure("Dark.Horizontal.TProgressbar", background=c["accent"], troughcolor="#252b3b", borderwidth=0, lightcolor=c["accent"], darkcolor=c["accent"], thickness=10)
@@ -423,7 +439,7 @@ class VideoToAsciiApp:
         self.var_custom_text.trace_add("write", self._on_custom_text_change)
         ew = tk.Frame(self.kalimat_bar, bg="#2f374a", padx=1, pady=1)
         ew.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        tk.Entry(ew, textvariable=self.var_custom_text, bg=PALETTE["sec"], fg=PALETTE["fg"], insertbackground="#60a5fa", relief=tk.FLAT, font=("Consolas", 10)).pack(fill=tk.X, ipady=4, padx=6)
+        tk.Entry(ew, textvariable=self.var_custom_text, bg=PALETTE["sec"], fg=PALETTE["fg"], insertbackground="#60a5fa", relief=tk.FLAT, font=(MONO_FONT, 11 if IS_MAC else 10)).pack(fill=tk.X, ipady=4, padx=6)
         ttk.Label(self.kalimat_bar, text="Gerakan:", style="Ctrl.TLabel").pack(side=tk.LEFT, padx=(12, 6))
         self.var_motion = tk.StringVar(value=self._maps["motion"][self.config.text_motion])
         cb_m = ttk.Combobox(self.kalimat_bar, textvariable=self.var_motion, values=list(self._maps["motion"].values()), state="readonly", style="Dark.TCombobox", width=18)
@@ -603,11 +619,21 @@ class VideoToAsciiApp:
             self.btn_play.configure(text="⏸ Jeda")
             return
 
-        cam = cv2.VideoCapture(0, cv2.CAP_DSHOW) if os.name == "nt" else cv2.VideoCapture(0)
+        if os.name == "nt":
+            cam = cv2.VideoCapture(0, cv2.CAP_DSHOW)
+        elif IS_MAC:
+            cam = cv2.VideoCapture(0, cv2.CAP_AVFOUNDATION)
+        else:
+            cam = cv2.VideoCapture(0)
         if not cam.isOpened():
             cam = cv2.VideoCapture(0)
         if not cam.isOpened():
-            messagebox.showerror("Webcam Tidak Ditemukan", "Tidak dapat mengakses kamera.")
+            hint = (
+                "\n\nDi macOS: buka System Settings → Privacy & Security → Camera dan izinkan Terminal/Python."
+                if IS_MAC
+                else ""
+            )
+            messagebox.showerror("Webcam Tidak Ditemukan", f"Tidak dapat mengakses kamera.{hint}")
             return
         cam.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
         cam.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
@@ -683,7 +709,20 @@ class VideoToAsciiApp:
         if self.config.invert:
             cmd.append("--invert")
         try:
-            subprocess.Popen(cmd, creationflags=(subprocess.CREATE_NEW_CONSOLE if os.name == "nt" else 0))
+            if os.name == "nt":
+                subprocess.Popen(cmd, creationflags=subprocess.CREATE_NEW_CONSOLE)
+            elif IS_MAC:
+                # Buka jendela Terminal.app asli di macOS dengan argumen shell ter-escape aman
+                shell_cmd = shlex.join(cmd)
+                apple_script = (
+                    'tell application "Terminal"\n'
+                    "  activate\n"
+                    f'  do script "{shell_cmd.replace(chr(92), chr(92) * 2).replace(chr(34), chr(92) + chr(34))}"\n'
+                    "end tell"
+                )
+                subprocess.Popen(["osascript", "-e", apple_script])
+            else:
+                subprocess.Popen(cmd)
         except Exception as exc:
             messagebox.showerror("Gagal Membuka Terminal", str(exc))
 
