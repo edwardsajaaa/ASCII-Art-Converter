@@ -32,7 +32,7 @@ Aplikasi Python lintas platform (**Windows & macOS**) yang ringan, efisien RAM, 
    - **Ultra-HD Braille (`2×4` sub-piksel)**: memberi **8× lebih banyak titik piksel** per sel dengan *Bayer 4×4 dithering*.
    - **Kalimat Kustom Bergerak**: isi gambar/video dengan kalimat pilihanmu sendiri (*Consolas/Menlo Bold* + gradasi cahaya 256-level) dengan 6 animasi: `Jalan Kiri (←)`, `Jalan Kanan (→)`, `Hujan Matrix (↓)`, `Naik-Turun (↑↓)`, `Diagonal (↘)`, dan `Diam`.
    - **Auto-HD + Perceptual Density LUT**: kalibrasi kepadatan piksel nyata pada font monospace, *CLAHE local contrast*, dan penajaman tepi.
-   - 4 Mode Warna (`Warna Asli RGB`, `Putih Klasik`, `Matrix Hijau`, `Retro Amber`) & 6 Gaya Karakter (`Halus`, `Ultra-HD Braille`, `Kalimat Kustom`, `Blok ░▒▓█`, `Standar`, `Minimalis`).
+   - 7 Mode Warna dengan **Gradasi Halus 256-Level & Bilinear Shading**: `Warna Asli RGB` (tone-curve sinematik), `Putih Klasik`, `Matrix Hijau`, `Retro Amber`, `Gradasi Cyberpunk`, `Gradasi Sunset`, dan `Gradasi Aurora` — serta 6 Gaya Karakter (`Halus`, `Ultra-HD Braille`, `Kalimat Kustom`, `Blok ░▒▓█`, `Standar`, `Minimalis`).
 4. **5 Efek Distorsi Real-Time**
    - `Glitch Cyberpunk` (sobekan scanline + *RGB split* + korupsi karakter), `Gelombang (Wave)`, `CRT / VHS Retro`, `Fisheye (Cembung)`, dan `Pusaran (Spiral)` lengkap dengan slider **Intensitas Distorsi (`10%–100%`)**.
 5. **AI Efek Latar (`selfie_segmenter.tflite` + MediaPipe)**
@@ -174,7 +174,7 @@ Jendela **Video to ASCII — Professional Studio** akan langsung terbuka.
 ### 3. Mengatur Kualitas & Efek Visual (Panel Bawah)
 - **`Detail / Lebar` (`60–360 kol`)**: Makin besar angkanya, makin rapat karakter dan makin tajam detail gambar.
 - **`Kontras` (`0.50x–2.40x`)**: Menyesuaikan ketajaman terang/gelap video.
-- **`Mode Warna`**: Pilih antara `Warna Asli (RGB)`, `Putih Klasik`, `Matrix Hijau`, atau `Retro Amber`.
+- **`Mode Warna`**: Pilih antara `Warna Asli (RGB)`, `Putih Klasik`, `Matrix Hijau`, `Retro Amber`, `Gradasi Cyberpunk`, `Gradasi Sunset`, atau `Gradasi Aurora` — seluruhnya memakai gradasi 256-level & interpolasi warna halus.
 - **`Gaya Karakter`**:
   - `Halus (Detail Tinggi)` — 95 karakter terkalibrasi, cocok untuk umum.
   - `Ultra-HD Braille (2x4)` — detail ekstra tajam (8× sub-piksel).
@@ -277,7 +277,7 @@ python video_to_ascii.py foto_saya.jpg --export foto_matrix.gif --style kalimat 
 | `--split` | *(flag)* | `False` | Sertakan perbandingan Asli vs ASCII saat `--export` |
 | `--no-audio` | *(flag)* | `False` | Matikan suara saat `--terminal` atau `--export .mp4` |
 | `--width`, `-w` | `60` – `360` | `180` | Lebar kolom karakter |
-| `--color` | `rgb`, `mono`, `matrix`, `amber` | `rgb` | Skema warna output |
+| `--color` | `rgb`, `mono`, `matrix`, `amber`, `cyberpunk`, `sunset`, `ocean` | `rgb` | Skema warna & gradasi output |
 | `--style` | `detail`, `braille`, `kalimat`, `blok`, `standar`, `minimal` | `detail` | Gaya karakter ASCII |
 | `--text` | `"teks bebas"` | `"ASCII STUDIO - ..."` | Isi kalimat untuk `--style kalimat` |
 | `--text-motion` | `scroll_left`, `scroll_right`, `rain_down`, `up_down`, `diagonal`, `static` | `scroll_left` | Arah gerakan teks pada mode `kalimat` |

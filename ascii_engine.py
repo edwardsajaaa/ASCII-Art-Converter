@@ -30,11 +30,28 @@ CHARSET_PRESETS: Dict[str, Tuple[str, str]] = {
 }
 
 COLOR_MODES: Dict[str, Tuple[str, Tuple[int, int, int], Tuple[int, int, int]]] = {
-    "mono": ("Putih Klasik", (236, 240, 245), (13, 15, 20)),
     "rgb": ("Warna Asli (RGB)", (255, 255, 255), (11, 13, 18)),
-    "matrix": ("Matrix Hijau", (60, 255, 120), (8, 15, 10)),
-    "amber": ("Retro Amber", (255, 184, 52), (16, 12, 8)),
+    "mono": ("Putih Klasik", (242, 246, 252), (12, 14, 19)),
+    "matrix": ("Matrix Hijau", (60, 255, 120), (6, 13, 8)),
+    "amber": ("Retro Amber", (255, 184, 52), (16, 11, 7)),
+    "cyberpunk": ("Gradasi Cyberpunk", (255, 64, 200), (11, 8, 22)),
+    "sunset": ("Gradasi Sunset", (255, 120, 72), (16, 9, 14)),
+    "ocean": ("Gradasi Aurora", (45, 226, 230), (7, 13, 22)),
 }
+
+# Palet gradasi multi-stop (shadow -> midtone -> highlight) untuk 256-level LUT
+_GRADIENT_STOPS: Dict[str, Tuple[Tuple[float, Tuple[int, int, int]], ...]] = {
+    "mono": ((0.0, (24, 28, 36)), (0.35, (108, 118, 134)), (0.72, (198, 206, 218)), (1.0, (248, 250, 255))),
+    "matrix": ((0.0, (6, 36, 16)), (0.35, (16, 140, 56)), (0.72, (52, 238, 114)), (1.0, (206, 255, 220))),
+    "amber": ((0.0, (46, 18, 4)), (0.38, (168, 72, 10)), (0.74, (250, 172, 36)), (1.0, (255, 240, 168))),
+    "cyberpunk": ((0.0, (32, 12, 68)), (0.34, (146, 28, 178)), (0.68, (248, 56, 168)), (0.88, (56, 224, 248)), (1.0, (226, 252, 255))),
+    "sunset": ((0.0, (42, 12, 56)), (0.35, (176, 32, 82)), (0.68, (248, 116, 48)), (1.0, (255, 238, 156))),
+    "ocean": ((0.0, (8, 26, 62)), (0.35, (24, 96, 208)), (0.70, (18, 204, 214)), (1.0, (204, 255, 242))),
+}
+_GRADIENT_LUTS: Dict[str, np.ndarray] = {}
+_ASCII_GAMMA_LUT = np.clip(
+    np.round((0.18 + 0.82 * np.power(np.linspace(0.0, 1.0, 256, dtype=np.float32), 0.72)) * 255.0), 0, 255
+).astype(np.uint8)
 
 BG_MODES: Dict[str, str] = {
     "normal": "Normal (Penuh)",
@@ -156,11 +173,40 @@ def _enable_windows_ansi() -> None:
         pass
 
 
-def _boost_vivid_rgb(rgb: np.ndarray, floor: float = 48.0, mix: float = 0.78) -> np.ndarray:
-    """Normalisasi kromatik agar warna RGB tetap cerah tanpa double-darkening pada karakter ASCII."""
-    rf = rgb.astype(np.float32)
-    vivid = np.clip(rf * (248.0 / np.maximum(rf.max(axis=-1, keepdims=True), floor)), 0, 255)
-    return np.clip(vivid * mix + rf * (1.0 - mix), 0, 255).astype(np.uint8)
+def _get_gradient_lut(mode: str) -> np.ndarray:
+    """Bangun & cache 256-level RGB gradient LUT (768 byte/mode) dari stop warna."""
+    if mode not in _GRADIENT_LUTS:
+        stops = _GRADIENT_STOPS.get(mode, _GRADIENT_STOPS["mono"])
+        xs = np.linspace(0.0, 1.0, 256, dtype=np.float32)
+        xp = np.array([s[0] for s in stops], dtype=np.float32)
+        cols = np.array([s[1] for s in stops], dtype=np.float32)
+        lut = np.stack([np.interp(xs, xp, cols[:, c]) for c in range(3)], axis=-1)
+        _GRADIENT_LUTS[mode] = np.clip(np.round(lut), 0, 255).astype(np.uint8)
+    return _GRADIENT_LUTS[mode]
+
+
+def _colorize_grid(rgb: np.ndarray, gray: np.ndarray, color_mode: str, is_kalimat: bool = False) -> np.ndarray:
+    """Gradasi warna halus 256-level untuk mode RGB maupun palet gradasi multi-stop."""
+    if color_mode == "rgb":
+        rf = rgb.astype(np.float32)
+        chroma = rf / np.maximum(rf.max(axis=-1, keepdims=True), 24.0)
+        c_mean = chroma.mean(axis=-1, keepdims=True)
+        chroma = np.clip(c_mean + (chroma - c_mean) * 1.16, 0.0, 1.0)
+        l = gray.astype(np.float32) * (1.0 / 255.0)
+        if is_kalimat:
+            fade = np.clip((gray.astype(np.float32) - 6.0) * (1.0 / 18.0), 0.0, 1.0)
+            tone = (np.power(l, 0.58) * fade)[:, :, None]
+        else:
+            tone = (0.20 + 0.80 * np.power(l, 0.68))[:, :, None]
+        hl = np.clip((l - 0.72) * (1.0 / 0.28), 0.0, 1.0)[:, :, None] * 0.28
+        return np.clip((chroma * (1.0 - hl) + hl) * (tone * 255.0), 0, 255).astype(np.uint8)
+
+    lut = _get_gradient_lut(color_mode)
+    if is_kalimat:
+        fade = np.clip((gray.astype(np.float32) - 6.0) * (1.0 / 18.0), 0.0, 1.0)
+        lum = (np.power(gray.astype(np.float32) * (1.0 / 255.0), 0.45) * fade)[:, :, None]
+        return np.clip(lut[gray].astype(np.float32) * lum, 0, 255).astype(np.uint8)
+    return lut[_ASCII_GAMMA_LUT[gray]]
 
 
 class SubjectSegmenter:
@@ -457,19 +503,15 @@ class AsciiConverter:
             return self._tier_hd
         return self._tier_std
 
-    def _ensure_buffers(self, rows: int, cols: int, gh: int, gw: int, need_fg: bool) -> None:
+    def _ensure_buffers(self, rows: int, cols: int, gh: int, gw: int) -> None:
         key = (rows, cols, gh, gw)
         oh, ow = rows * gh, cols * gw
         if self._buf_key != key:
             self._buf_glyphs = np.empty((rows, cols, gh, gw), dtype=np.uint8)
             self._buf_mask2d = np.empty((oh, ow), dtype=np.uint8)
             self._buf_out = np.empty((oh, ow, 3), dtype=np.uint8)
-            self._buf_fg = np.empty((oh, ow, 3), dtype=np.uint8) if need_fg else None
-            self._buf_key = key
-        elif need_fg and self._buf_fg is None:
             self._buf_fg = np.empty((oh, ow, 3), dtype=np.uint8)
-        elif not need_fg:
-            self._buf_fg = None
+            self._buf_key = key
 
     def compute_grid_size(self, frame_w: int, frame_h: int, target_cols: int, max_rows: Optional[int] = None) -> Tuple[int, int]:
         cols = max(16, int(target_cols))
@@ -514,7 +556,8 @@ class AsciiConverter:
                 | (b[:, 1, :, 1] << 4) | (b[:, 2, :, 1] << 5) | (b[:, 3, :, 0] << 6) | (b[:, 3, :, 1] << 7)
             ).astype(np.uint8)
             rgb = cv2.cvtColor(cv2.resize(sub, (cols, rows), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB)
-            return idx, (_boost_vivid_rgb(rgb) if config.color_mode == "rgb" else rgb)
+            cell_gray = cv2.resize(sg, (cols, rows), interpolation=cv2.INTER_AREA)
+            return idx, _colorize_grid(rgb, cell_gray, config.color_mode)
 
         if config.enhance:
             mid = cv2.resize(frame_bgr, (min(w, cols * 2), min(h, rows * 2)), interpolation=cv2.INTER_AREA)
@@ -556,14 +599,12 @@ class AsciiConverter:
             else:
                 pos = (rr * cols + cc) % n
 
-            vis = gray >= 16
+            vis = gray >= 8
             if config.bg_mode == "subject_only" and fg_mask is not None:
                 vis &= cv2.resize(fg_mask, (cols, rows), interpolation=cv2.INTER_AREA) >= 0.35
             idx = np.where(vis, seq[pos], 0).astype(np.uint8)
-
-            lum = np.power(gray.astype(np.float32) / 255.0, 0.55)[:, :, None]
-            base = _boost_vivid_rgb(rgb, floor=42.0, mix=1.0).astype(np.float32) if config.color_mode == "rgb" else np.array([[COLOR_MODES.get(config.color_mode, COLOR_MODES["mono"])[1]]], dtype=np.float32)
-            return idx, np.clip(base * lum, 0, 255).astype(np.uint8)
+            graded = _colorize_grid(rgb, gray, config.color_mode, is_kalimat=True)
+            return idx, np.where(vis[:, :, None], graded, 0).astype(np.uint8)
 
         idx = pack.lut[gray]
         if config.bg_mode == "subject_only" and fg_mask is not None:
@@ -574,30 +615,26 @@ class AsciiConverter:
             if np.any(cm):
                 idx = np.where(cm, rng.integers(len(pack.chars) // 2, len(pack.chars), size=idx.shape, dtype=np.uint8), idx)
 
-        return idx, (_boost_vivid_rgb(rgb) if config.color_mode == "rgb" else rgb)
+        return idx, _colorize_grid(rgb, gray, config.color_mode)
 
     def render_preview_image(self, idx_grid: np.ndarray, rgb_small: np.ndarray, config: AsciiConfig) -> np.ndarray:
         rows, cols = idx_grid.shape
         pack = self._tier(cols).get_pack(config.charset_key)
         gh, gw = pack.gh, pack.gw
         ow, oh = cols * gw, rows * gh
-        need_fg = config.color_mode == "rgb" or config.charset_key == "kalimat"
 
-        self._ensure_buffers(rows, cols, gh, gw, need_fg)
-        assert self._buf_glyphs is not None and self._buf_mask2d is not None and self._buf_out is not None
+        self._ensure_buffers(rows, cols, gh, gw)
+        assert self._buf_glyphs is not None and self._buf_mask2d is not None and self._buf_out is not None and self._buf_fg is not None
         np.take(pack.atlas, idx_grid, axis=0, out=self._buf_glyphs)
         self._buf_mask2d.reshape(rows, gh, cols, gw)[:] = self._buf_glyphs.transpose(0, 2, 1, 3)
         cv2.cvtColor(self._buf_mask2d, cv2.COLOR_GRAY2RGB, dst=self._buf_out)
-        _, (fr, fg, fb), (br, bg_g, bb) = COLOR_MODES.get(config.color_mode, COLOR_MODES["mono"])
+        _, _, (br, bg_g, bb) = COLOR_MODES.get(config.color_mode, COLOR_MODES["mono"])
 
-        if need_fg:
-            assert self._buf_fg is not None
-            cv2.resize(rgb_small, (ow, oh), dst=self._buf_fg, interpolation=cv2.INTER_NEAREST)
-            cv2.multiply(self._buf_out, self._buf_fg, dst=self._buf_out, scale=1.0 / 255.0)
-            if config.charset_key == "kalimat":
-                cv2.addWeighted(self._buf_out, 1.0, self._buf_fg, 0.16, 0.0, dst=self._buf_out)
-        else:
-            cv2.multiply(self._buf_out, (fr / 255.0, fg / 255.0, fb / 255.0, 0.0), dst=self._buf_out)
+        # Interpolasi bilinear agar gradasi warna mengalir halus melintasi setiap sel karakter
+        cv2.resize(rgb_small, (ow, oh), dst=self._buf_fg, interpolation=cv2.INTER_LINEAR)
+        cv2.multiply(self._buf_out, self._buf_fg, dst=self._buf_out, scale=1.0 / 255.0)
+        if config.charset_key == "kalimat":
+            cv2.addWeighted(self._buf_out, 1.0, self._buf_fg, 0.16, 0.0, dst=self._buf_out)
 
         cv2.add(self._buf_out, (float(br), float(bg_g), float(bb), 0.0), dst=self._buf_out)
         return self._buf_out
@@ -623,17 +660,13 @@ class AsciiConverter:
     def frame_to_ansi(self, idx_grid: np.ndarray, rgb_small: np.ndarray, config: AsciiConfig) -> str:
         pack = self._tier(idx_grid.shape[1]).get_pack(config.charset_key)
         rows_list = pack.char_array[idx_grid].tolist()
-        if config.color_mode != "rgb" and config.charset_key != "kalimat":
-            _, (fr, fg, fb), _ = COLOR_MODES.get(config.color_mode, COLOR_MODES["mono"])
-            return f"\x1b[38;2;{fr};{fg};{fb}m" + "\n".join("".join(r) for r in rows_list) + "\x1b[0m"
-
         out_lines = []
         for ch_row, col_row in zip(rows_list, rgb_small.tolist()):
             parts, pr, pg, pb = [], -99, -99, -99
             for ch, (cr, cg, cb) in zip(ch_row, col_row):
                 if ch in (" ", "\u2800"):
                     parts.append(ch)
-                elif abs(cr - pr) + abs(cg - pg) + abs(cb - pb) > 12:
+                elif abs(cr - pr) + abs(cg - pg) + abs(cb - pb) > 8:
                     parts.append(f"\x1b[38;2;{cr};{cg};{cb}m{ch}")
                     pr, pg, pb = cr, cg, cb
                 else:
