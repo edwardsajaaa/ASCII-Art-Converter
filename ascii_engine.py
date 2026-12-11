@@ -55,6 +55,7 @@ TEXT_MOTION_MODES: Dict[str, str] = {
     "scroll_left": "Jalan Kiri (←)",
     "scroll_right": "Jalan Kanan (→)",
     "rain_down": "Hujan Matrix (↓)",
+    "up_down": "Naik-Turun (↑↓)",
     "diagonal": "Diagonal (↘)",
     "static": "Diam (Statis)",
 }
@@ -544,6 +545,12 @@ class AsciiConverter:
             elif m == "rain_down":
                 ci = np.arange(cols, dtype=np.int32)
                 pos = (rr - ((ci * 13 + ci * ci * 3) % n)[None, :] - (step * (1 + (ci % 2)))[None, :]) % n
+            elif m == "up_down":
+                ci = np.arange(cols, dtype=np.int32)
+                phase = (ci * 13 + ci * ci * 3) % n
+                direction = np.where((ci & 1) == 0, -1, 1)  # Kolom genap turun (↓), kolom ganjil naik (↑)
+                spd = 1 + ((ci >> 1) & 1)
+                pos = (rr - phase[None, :] + (direction * step * spd)[None, :]) % n
             elif m == "diagonal":
                 pos = (rr * 2 + cc - step) % n
             else:

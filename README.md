@@ -30,7 +30,7 @@ Aplikasi Python lintas platform (**Windows & macOS**) yang ringan, efisien RAM, 
 3. **Kualitas Visual Ultra-Detail (Hingga 360 Kolom + Braille 2×4 + Kalimat Bergerak)**
    - **Slider Detail / Lebar (`60–360 kol`)** dengan *dual-tier font scaling* otomatis.
    - **Ultra-HD Braille (`2×4` sub-piksel)**: memberi **8× lebih banyak titik piksel** per sel dengan *Bayer 4×4 dithering*.
-   - **Kalimat Kustom Bergerak**: isi gambar/video dengan kalimat pilihanmu sendiri (*Consolas/Menlo Bold* + gradasi cahaya 256-level) dengan 5 animasi: `Jalan Kiri (←)`, `Jalan Kanan (→)`, `Hujan Matrix (↓)`, `Diagonal (↘)`, dan `Diam`.
+   - **Kalimat Kustom Bergerak**: isi gambar/video dengan kalimat pilihanmu sendiri (*Consolas/Menlo Bold* + gradasi cahaya 256-level) dengan 6 animasi: `Jalan Kiri (←)`, `Jalan Kanan (→)`, `Hujan Matrix (↓)`, `Naik-Turun (↑↓)`, `Diagonal (↘)`, dan `Diam`.
    - **Auto-HD + Perceptual Density LUT**: kalibrasi kepadatan piksel nyata pada font monospace, *CLAHE local contrast*, dan penajaman tepi.
    - 4 Mode Warna (`Warna Asli RGB`, `Putih Klasik`, `Matrix Hijau`, `Retro Amber`) & 6 Gaya Karakter (`Halus`, `Ultra-HD Braille`, `Kalimat Kustom`, `Blok ░▒▓█`, `Standar`, `Minimalis`).
 4. **5 Efek Distorsi Real-Time**
@@ -178,7 +178,7 @@ Jendela **Video to ASCII — Professional Studio** akan langsung terbuka.
 - **`Gaya Karakter`**:
   - `Halus (Detail Tinggi)` — 95 karakter terkalibrasi, cocok untuk umum.
   - `Ultra-HD Braille (2x4)` — detail ekstra tajam (8× sub-piksel).
-  - `Kalimat Kustom (Teks)` — otomatis memunculkan kolom **`Isi Kalimat`** dan dropdown **`Gerakan`** (`Jalan Kiri`, `Jalan Kanan`, `Hujan Matrix`, `Diagonal`, `Diam`). Ketik teks bebas dan lihat hasilnya langsung berubah *live*!
+  - `Kalimat Kustom (Teks)` — otomatis memunculkan kolom **`Isi Kalimat`** dan dropdown **`Gerakan`** (`Jalan Kiri`, `Jalan Kanan`, `Hujan Matrix`, `Naik-Turun`, `Diagonal`, `Diam`). Ketik teks bebas dan lihat hasilnya langsung berubah *live*!
   - `Blok Modern (░▒▓█)`, `Standar Klasik`, `Minimalis`.
 - **`Efek Latar (AI)`**:
   - `Normal (Penuh)` — seluruh layar menjadi ASCII.
@@ -280,7 +280,7 @@ python video_to_ascii.py foto_saya.jpg --export foto_matrix.gif --style kalimat 
 | `--color` | `rgb`, `mono`, `matrix`, `amber` | `rgb` | Skema warna output |
 | `--style` | `detail`, `braille`, `kalimat`, `blok`, `standar`, `minimal` | `detail` | Gaya karakter ASCII |
 | `--text` | `"teks bebas"` | `"ASCII STUDIO - ..."` | Isi kalimat untuk `--style kalimat` |
-| `--text-motion` | `scroll_left`, `scroll_right`, `rain_down`, `diagonal`, `static` | `scroll_left` | Arah gerakan teks pada mode `kalimat` |
+| `--text-motion` | `scroll_left`, `scroll_right`, `rain_down`, `up_down`, `diagonal`, `static` | `scroll_left` | Arah gerakan teks pada mode `kalimat` |
 | `--bg` | `normal`, `subject_only`, `hybrid_bg` | `normal` | Mode segmentasi AI (`selfie_segmenter.tflite`) |
 | `--distortion` | `none`, `glitch`, `wave`, `crt`, `fisheye`, `swirl` | `none` | Efek distorsi visual |
 | `--dist-strength` | `0.1` – `1.0` | `0.55` | Kekuatan efek distorsi |
