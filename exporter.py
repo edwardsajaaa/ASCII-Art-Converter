@@ -21,7 +21,7 @@ from PIL import Image
 
 from ascii_engine import AsciiConfig, AsciiConverter, SubjectSegmenter, load_image_bgr
 
-CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+_POPEN_KWARGS = {"creationflags": 0x08000000} if os.name == "nt" else {}
 
 
 @dataclass
@@ -111,7 +111,7 @@ class _FFmpegPipe:
 
         self.proc = subprocess.Popen(
             cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE, creationflags=CREATE_NO_WINDOW,
+            stderr=subprocess.PIPE, **_POPEN_KWARGS,
         )
         self._err_thread = threading.Thread(target=self._drain, daemon=True)
         self._err_thread.start()

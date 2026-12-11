@@ -20,7 +20,7 @@ try:
 except Exception:
     sd = None
 
-CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+_POPEN_KWARGS = {"creationflags": 0x08000000} if os.name == "nt" else {}
 SAMPLE_RATE = 44100
 CHANNELS = 2
 FRAME_BYTES = CHANNELS * 2
@@ -131,7 +131,7 @@ class VideoAudioPlayer:
                 try:
                     proc = subprocess.Popen(
                         cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                        creationflags=CREATE_NO_WINDOW,
+                        **_POPEN_KWARGS,
                     )
                 except Exception as exc:
                     self.last_error = str(exc)

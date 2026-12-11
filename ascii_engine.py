@@ -108,16 +108,32 @@ class AsciiConfig:
 
 
 def _load_font(size: int = 14, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    paths = (
-        [r"C:\Windows\Fonts\consolab.ttf", r"C:\Windows\Fonts\courbd.ttf", r"C:\Windows\Fonts\consola.ttf"]
+    # Tuple (path, ttc_index) agar macOS Menlo.ttc index 1 (Bold) & Windows Consolas Bold sama-sama tajam
+    candidates = (
+        [
+            (r"C:\Windows\Fonts\consolab.ttf", 0),
+            (r"C:\Windows\Fonts\courbd.ttf", 0),
+            ("/System/Library/Fonts/Menlo.ttc", 1),
+            ("/System/Library/Fonts/Supplemental/Courier New Bold.ttf", 0),
+            ("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf", 0),
+            (r"C:\Windows\Fonts\consola.ttf", 0),
+            ("/System/Library/Fonts/Menlo.ttc", 0),
+        ]
         if bold
-        else [r"C:\Windows\Fonts\consola.ttf", r"C:\Windows\Fonts\lucon.ttf", r"C:\Windows\Fonts\cour.ttf"]
+        else [
+            (r"C:\Windows\Fonts\consola.ttf", 0),
+            (r"C:\Windows\Fonts\lucon.ttf", 0),
+            (r"C:\Windows\Fonts\cour.ttf", 0),
+            ("/System/Library/Fonts/Menlo.ttc", 0),
+            ("/System/Library/Fonts/Monaco.ttf", 0),
+            ("/System/Library/Fonts/Supplemental/Courier New.ttf", 0),
+            ("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", 0),
+        ]
     )
-    paths += ["/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", "/System/Library/Fonts/Menlo.ttc"]
-    for p in paths:
-        if os.path.exists(p):
+    for path, idx in candidates:
+        if os.path.exists(path):
             try:
-                return ImageFont.truetype(p, size)
+                return ImageFont.truetype(path, size, index=idx)
             except OSError:
                 continue
     return ImageFont.load_default()
@@ -643,16 +659,64 @@ def generate_demo_frame(t: float, width: int = 640, height: int = 360) -> np.nda
     return frame
 
 
-def _poll_key() -> Optional[str]:
-    if os.name == "nt":
-        import msvcrt
-        if msvcrt.kbhit():
-            ch = msvcrt.getch()
-            if ch in (b"\x00", b"\xe0"):
-                msvcrt.getch()
-                return None
-            return "q" if ch == b"\x1b" else ch.decode("utf-8", errors="ignore").lower()
-    return None
+class _TerminalKeyReader:
+    """Pembaca tombol non-blocking lintas platform: msvcrt (Windows) & termios+select (macOS/Linux)."""
+
+    def __init__(self) -> None:
+        self._fd: Optional[int] = None
+        self._old_attrs = None
+
+    def __enter__(self) -> "_TerminalKeyReader":
+        if os.name != "nt" and sys.stdin.isatty():
+            try:
+                import termios
+                import tty
+
+                self._fd = sys.stdin.fileno()
+                self._old_attrs = termios.tcgetattr(self._fd)
+                tty.setcbreak(self._fd)
+            except Exception:
+                self._fd = self._old_attrs = None
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        if self._fd is not None and self._old_attrs is not None:
+            try:
+                import termios
+
+                termios.tcsetattr(self._fd, termios.TCSADRAIN, self._old_attrs)
+            except Exception:
+                pass
+
+    def poll(self) -> Optional[str]:
+        if os.name == "nt":
+            import msvcrt
+
+            if msvcrt.kbhit():
+                ch = msvcrt.getch()
+                if ch in (b"\x00", b"\xe0"):
+                    msvcrt.getch()
+                    return None
+                return "q" if ch == b"\x1b" else ch.decode("utf-8", errors="ignore").lower()
+            return None
+
+        if self._fd is None:
+            return None
+        try:
+            import select
+
+            if select.select([self._fd], [], [], 0)[0]:
+                ch = os.read(self._fd, 1)
+                if ch == b"\x1b":
+                    # Abaikan sisa escape sequence tombol panah jika ada, atau anggap Esc = keluar
+                    if select.select([self._fd], [], [], 0.005)[0]:
+                        os.read(self._fd, 2)
+                        return None
+                    return "q"
+                return ch.decode("utf-8", errors="ignore").lower()
+        except Exception:
+            return None
+        return None
 
 
 def play_video_terminal(media_path: str, config: Optional[AsciiConfig] = None, play_audio: bool = True) -> None:
@@ -719,80 +783,81 @@ def play_video_terminal(media_path: str, config: Optional[AsciiConfig] = None, p
         audio.play()
 
     try:
-        while not stop_ev.is_set():
-            key = _poll_key()
-            if key == "q":
-                break
-            elif key == " " and not is_img:
-                paused = not paused
-                if paused:
-                    pause_ts = time.perf_counter()
-                    if audio:
-                        audio.pause()
-                else:
-                    start_clock += time.perf_counter() - pause_ts
-                    if audio:
-                        audio.play()
-            elif key == "m" and audio:
-                audio.set_muted(not audio.is_muted)
-            elif key == "d":
-                cfg.distortion_mode = d_keys[(d_keys.index(cfg.distortion_mode) + 1) % len(d_keys)]
-            elif key == "c":
-                cfg.color_mode = c_keys[(c_keys.index(cfg.color_mode) + 1) % len(c_keys)]
-            elif key == "s":
-                cfg.charset_key = s_keys[(s_keys.index(cfg.charset_key) + 1) % len(s_keys)]
-            elif key == "e":
-                cfg.enhance = not cfg.enhance
-            elif key == "i":
-                cfg.invert = not cfg.invert
-            elif key in ("+", "="):
-                cfg.contrast = min(2.5, round(cfg.contrast + 0.1, 2))
-            elif key == "-":
-                cfg.contrast = max(0.5, round(cfg.contrast - 0.1, 2))
-
-            if is_img:
-                assert photo_bgr is not None
-                f_idx, frame, t_sec = 0, photo_bgr, time.perf_counter() - t0
-            elif paused:
-                if not last_item:
-                    time.sleep(0.03)
-                    continue
-                f_idx, frame = last_item
-                t_sec = f_idx / fps
-            else:
-                item = q_frames.get()
-                if item is None:
+        with _TerminalKeyReader() as keys:
+            while not stop_ev.is_set():
+                key = keys.poll()
+                if key == "q":
                     break
-                f_idx, frame = last_item = item
-                t_sec = f_idx / fps
-                eff_fps = max(1.0, fps * max(0.25, cfg.speed))
-                if time.perf_counter() - (start_clock + f_idx / eff_fps) > (1.5 / eff_fps) and not q_frames.empty():
-                    continue
+                elif key == " " and not is_img:
+                    paused = not paused
+                    if paused:
+                        pause_ts = time.perf_counter()
+                        if audio:
+                            audio.pause()
+                    else:
+                        start_clock += time.perf_counter() - pause_ts
+                        if audio:
+                            audio.play()
+                elif key == "m" and audio:
+                    audio.set_muted(not audio.is_muted)
+                elif key == "d":
+                    cfg.distortion_mode = d_keys[(d_keys.index(cfg.distortion_mode) + 1) % len(d_keys)]
+                elif key == "c":
+                    cfg.color_mode = c_keys[(c_keys.index(cfg.color_mode) + 1) % len(c_keys)]
+                elif key == "s":
+                    cfg.charset_key = s_keys[(s_keys.index(cfg.charset_key) + 1) % len(s_keys)]
+                elif key == "e":
+                    cfg.enhance = not cfg.enhance
+                elif key == "i":
+                    cfg.invert = not cfg.invert
+                elif key in ("+", "="):
+                    cfg.contrast = min(2.5, round(cfg.contrast + 0.1, 2))
+                elif key == "-":
+                    cfg.contrast = max(0.5, round(cfg.contrast - 0.1, 2))
 
-            ts = shutil.get_terminal_size((120, 40))
-            cols_max, rows_max = max(20, ts.columns - 1), max(6, ts.lines - 2)
-            rcfg = replace(cfg, width=cols_max)
-            mask = static_mask if is_img else (seg.get_mask(frame, (256, 256)) if seg else None)
-            idx, rgb = conv.process_frame(frame, rcfg, rows_max, mask, t_sec)
-            art = conv.frame_to_ansi(idx, rgb, rcfg)
+                if is_img:
+                    assert photo_bgr is not None
+                    f_idx, frame, t_sec = 0, photo_bgr, time.perf_counter() - t0
+                elif paused:
+                    if not last_item:
+                        time.sleep(0.03)
+                        continue
+                    f_idx, frame = last_item
+                    t_sec = f_idx / fps
+                else:
+                    item = q_frames.get()
+                    if item is None:
+                        break
+                    f_idx, frame = last_item = item
+                    t_sec = f_idx / fps
+                    eff_fps = max(1.0, fps * max(0.25, cfg.speed))
+                    if time.perf_counter() - (start_clock + f_idx / eff_fps) > (1.5 / eff_fps) and not q_frames.empty():
+                        continue
 
-            if is_img:
-                prefix = f" FOTO: {os.path.basename(media_path)}"
-            else:
-                cs, tot_s = int(f_idx / fps), int(total_frames / fps)
-                a_tag = (" | 🔇" if audio.is_muted else " | 🔊") if (audio and audio.has_audio) else ""
-                prefix = f" {'⏸' if paused else '▶'} {cs//60:02d}:{cs%60:02d}/{tot_s//60:02d}:{tot_s%60:02d}{a_tag}"
-            d_tag = f" | {DISTORTION_MODES[cfg.distortion_mode]}" if cfg.distortion_mode != "none" else ""
-            hud = f"{prefix} | {idx.shape[1]}x{idx.shape[0]} | {COLOR_MODES[cfg.color_mode][0]}{d_tag} | [Spasi] Jeda [M] Bisu [D] Distorsi [C] Warna [S] Gaya [Q] Keluar"
-            sys.stdout.write(f"\x1b[H{art}\n\x1b[48;2;24;28;38m\x1b[38;2;200;210;225m{hud[:cols_max].ljust(cols_max)}\x1b[0m")
-            sys.stdout.flush()
+                ts = shutil.get_terminal_size((120, 40))
+                cols_max, rows_max = max(20, ts.columns - 1), max(6, ts.lines - 2)
+                rcfg = replace(cfg, width=cols_max)
+                mask = static_mask if is_img else (seg.get_mask(frame, (256, 256)) if seg else None)
+                idx, rgb = conv.process_frame(frame, rcfg, rows_max, mask, t_sec)
+                art = conv.frame_to_ansi(idx, rgb, rcfg)
 
-            if is_img or paused:
-                time.sleep(0.05)
-            else:
-                rem = (start_clock + f_idx / max(1.0, fps * max(0.25, cfg.speed))) - time.perf_counter()
-                if rem > 0:
-                    time.sleep(rem)
+                if is_img:
+                    prefix = f" FOTO: {os.path.basename(media_path)}"
+                else:
+                    cs, tot_s = int(f_idx / fps), int(total_frames / fps)
+                    a_tag = (" | 🔇" if audio.is_muted else " | 🔊") if (audio and audio.has_audio) else ""
+                    prefix = f" {'⏸' if paused else '▶'} {cs//60:02d}:{cs%60:02d}/{tot_s//60:02d}:{tot_s%60:02d}{a_tag}"
+                d_tag = f" | {DISTORTION_MODES[cfg.distortion_mode]}" if cfg.distortion_mode != "none" else ""
+                hud = f"{prefix} | {idx.shape[1]}x{idx.shape[0]} | {COLOR_MODES[cfg.color_mode][0]}{d_tag} | [Spasi] Jeda [M] Bisu [D] Distorsi [C] Warna [S] Gaya [Q] Keluar"
+                sys.stdout.write(f"\x1b[H{art}\n\x1b[48;2;24;28;38m\x1b[38;2;200;210;225m{hud[:cols_max].ljust(cols_max)}\x1b[0m")
+                sys.stdout.flush()
+
+                if is_img or paused:
+                    time.sleep(0.05)
+                else:
+                    rem = (start_clock + f_idx / max(1.0, fps * max(0.25, cfg.speed))) - time.perf_counter()
+                    if rem > 0:
+                        time.sleep(rem)
     except KeyboardInterrupt:
         pass
     finally:
