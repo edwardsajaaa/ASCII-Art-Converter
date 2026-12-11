@@ -9,6 +9,7 @@ import gc
 import math
 import os
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass, replace
@@ -379,3 +380,93 @@ class LiveWebcamRecorder:
         except Exception as exc:
             pipe.abort(remove_file=False)
             return ExportResult(False, pipe.output_path, pipe.frames_written, error=str(exc))
+
+
+class VirtualCamOutput:
+    """Kirim frame ASCII secara real-time sebagai Virtual Camera (Zoom / Google Meet / Discord / OBS)."""
+
+    def __init__(self, width: int = 1280, height: int = 720, fps: int = 30) -> None:
+        self.width = int(width)
+        self.height = int(height)
+        self.fps = int(fps)
+        self._cam = None
+        self._canvas: Optional[np.ndarray] = None
+        self.device_name: str = ""
+        self.last_error: Optional[str] = None
+
+    @property
+    def is_active(self) -> bool:
+        return self._cam is not None
+
+    def start(self) -> bool:
+        if self._cam is not None:
+            return True
+        try:
+            import pyvirtualcam
+        except ImportError:
+            self.last_error = "Pustaka 'pyvirtualcam' belum terpasang.\nJalankan: pip install pyvirtualcam"
+            return False
+
+        try:
+            self._cam = pyvirtualcam.Camera(
+                width=self.width,
+                height=self.height,
+                fps=self.fps,
+                fmt=pyvirtualcam.PixelFormat.RGB,
+            )
+            self._canvas = np.empty((self.height, self.width, 3), dtype=np.uint8)
+            self.device_name = getattr(self._cam, "device", "Virtual Camera") or "Virtual Camera"
+            self.last_error = None
+            return True
+        except Exception as exc:
+            self._cam = None
+            self._canvas = None
+            if os.name == "nt":
+                hint = (
+                    "\n\nPastikan OBS Studio (OBS Virtual Camera) atau UnityCapture sudah terpasang "
+                    "dan Virtual Camera tidak sedang dipakai aplikasi lain."
+                )
+            elif sys.platform == "darwin":
+                hint = (
+                    "\n\nDi macOS: pastikan OBS Studio sudah terpasang dan jalankan OBS Virtual Camera "
+                    "minimal sekali agar ekstensi kamera terdaftar di macOS."
+                )
+            else:
+                hint = "\n\nDi Linux: pastikan modul kernel v4l2loopback sudah aktif."
+            self.last_error = f"Gagal membuka Virtual Camera:\n{exc}{hint}"
+            return False
+
+    def send_frame(self, rgb_frame: np.ndarray) -> bool:
+        if self._cam is None or self._canvas is None:
+            return False
+        try:
+            ih, iw = rgb_frame.shape[:2]
+            if ih <= 0 or iw <= 0:
+                return False
+            self._canvas[:] = (11, 13, 18)
+            scale = min(self.width / float(iw), self.height / float(ih))
+            nw = max(1, min(self.width, int(round(iw * scale))))
+            nh = max(1, min(self.height, int(round(ih * scale))))
+            resized = cv2.resize(
+                rgb_frame, (nw, nh),
+                interpolation=(cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR),
+            )
+            ox = (self.width - nw) // 2
+            oy = (self.height - nh) // 2
+            self._canvas[oy : oy + nh, ox : ox + nw] = resized
+            self._cam.send(self._canvas)
+            return True
+        except Exception as exc:
+            self.last_error = str(exc)
+            self.stop()
+            return False
+
+    def stop(self) -> None:
+        cam, self._cam = self._cam, None
+        self._canvas = None
+        self.device_name = ""
+        if cam is not None:
+            try:
+                cam.close()
+            except Exception:
+                pass

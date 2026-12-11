@@ -1,6 +1,6 @@
 # Video & Photo to ASCII - Professional Studio
 
-Aplikasi Python lintas platform (**Windows & macOS**) yang ringan, efisien RAM, namun tetap simpel untuk mengubah **Video**, **Foto/Gambar (`.jpg`, `.png`, `.webp`)**, maupun **Live Webcam** menjadi **ASCII Art** berkualitas tinggi, lengkap dengan **Audio Asli Sinkron**, **5 Efek Distorsi Real-Time**, **AI Segmentasi Subjek/Latar**, **Ultra-HD Braille (2×4)**, **Kalimat Kustom Bergerak**, **Export `.mp4`/`.gif`/`.png`/`.txt`**, serta **Pemutar Terminal TrueColor**.
+Aplikasi Python lintas platform (**Windows & macOS**) yang ringan, efisien RAM, namun tetap simpel untuk mengubah **Video**, **Foto/Gambar (`.jpg`, `.png`, `.webp`)**, maupun **Live Webcam** menjadi **ASCII Art** berkualitas tinggi, lengkap dengan **Audio Asli Sinkron**, **Mode Reaktif Audio (Beat)**, **Sketsa Tepi (Edge-Aware)**, **Kamera Virtual (Zoom/Meet/OBS)**, **5 Efek Distorsi Real-Time**, **AI Segmentasi Subjek/Latar**, **Ultra-HD Braille (2×4)**, **Kalimat Kustom Bergerak**, **Export `.mp4`/`.gif`/`.png`/`.txt`**, serta **Pemutar Terminal TrueColor**.
 
 ---
 
@@ -21,18 +21,19 @@ Aplikasi Python lintas platform (**Windows & macOS**) yang ringan, efisien RAM, 
 
 1. **Simple Dark UI + Live Preview (Video, Foto & Webcam)**
    - Satu tombol **Pilih Video / Foto...** mendukung format video (`.mp4`, `.mkv`, `.avi`, `.mov`, `.webm`, `.wmv`, `.m4v`) dan foto (`.jpg`, `.jpeg`, `.png`, `.webp`, `.bmp`, `.tiff`).
-   - Mode **Webcam Live** (cermin *real-time*) dengan tombol rekam langsung ke **`.mp4`**.
+   - Mode **Webcam Live** (cermin *real-time*) dengan tombol rekam langsung ke **`.mp4`** serta tombol **Virtual Cam** untuk mengirim output ASCII (1280×720) langsung ke **Zoom, Google Meet, Discord, atau OBS Studio** via `pyvirtualcam`.
    - **Split Preview** untuk membandingkan Video/Foto/Webcam Asli vs hasil ASCII secara berdampingan.
    - **Foto Hidup (*Animated Photo*)**: foto statis dapat dibuat bergerak secara *live* maupun diekspor jadi `.gif`/`.mp4` menggunakan **Kalimat Kustom Bergerak** atau **Efek Distorsi**.
 2. **Audio Asli Video Sinkron (Hemat RAM ~1 MB Konstan)**
    - Suara asli video diputar sinkron (*audio as master clock*) menggunakan *streaming* FFmpeg + `sounddevice`, sehingga RAM tetap stabil berapa pun durasi video.
-   - Dilengkapi tombol **🔊 Audio / 🔇 Bisu**, slider **Volume**, serta sinkronisasi otomatis saat *Pause*, *Seek*, dan *Loop*.
+   - Dilengkapi tombol **🔊 Audio / 🔇 Bisu**, slider **Volume**, sinkronisasi otomatis saat *Pause*, *Seek*, dan *Loop*, serta opsi **Reaktif Audio (Beat)** agar kecerahan, kontras, intensitas distorsi, dan kecepatan kalimat berdenyut mengikuti energi musik (dari audio video maupun mikrofon *live* di Webcam/Foto/Demo, termasuk saat export `.mp4`/`.gif`).
 3. **Kualitas Visual Ultra-Detail (Hingga 360 Kolom + Braille 2×4 + Kalimat Bergerak)**
    - **Slider Detail / Lebar (`60–360 kol`)** dengan *dual-tier font scaling* otomatis.
    - **Ultra-HD Braille (`2×4` sub-piksel)**: memberi **8× lebih banyak titik piksel** per sel dengan *Bayer 4×4 dithering*.
    - **Kalimat Kustom Bergerak**: isi gambar/video dengan kalimat pilihanmu sendiri (*Consolas/Menlo Bold* + gradasi cahaya 256-level) dengan 6 animasi: `Jalan Kiri (←)`, `Jalan Kanan (→)`, `Hujan Matrix (↓)`, `Naik-Turun (↑↓)`, `Diagonal (↘)`, dan `Diam`.
    - **Auto-HD + Perceptual Density LUT**: kalibrasi kepadatan piksel nyata pada font monospace, *CLAHE local contrast*, dan penajaman tepi.
-   - 7 Mode Warna dengan **Gradasi Halus 256-Level & Bilinear Shading**: `Warna Asli RGB` (tone-curve sinematik), `Putih Klasik`, `Matrix Hijau`, `Retro Amber`, `Gradasi Cyberpunk`, `Gradasi Sunset`, dan `Gradasi Aurora`, serta 6 Gaya Karakter (`Halus`, `Ultra-HD Braille`, `Kalimat Kustom`, `Blok ░▒▓█`, `Standar`, `Minimalis`).
+   - **Sketsa Tepi (*Edge-Aware ASCII*)**: mendeteksi arah kontur objek dengan gradien Sobel terkoreksi rasio aspek sel untuk menggambar garis tepi `|`, `/`, `-`, `\` layaknya sketsa tangan.
+   - 7 Mode Warna dengan **Gradasi Halus 256-Level & Bilinear Shading**: `Warna Asli RGB` (tone-curve sinematik), `Putih Klasik`, `Matrix Hijau`, `Retro Amber`, `Gradasi Cyberpunk`, `Gradasi Sunset`, dan `Gradasi Aurora`, serta 7 Gaya Karakter (`Halus`, `Sketsa Tepi (Edge)`, `Ultra-HD Braille`, `Kalimat Kustom`, `Blok ░▒▓█`, `Standar`, `Minimalis`).
 4. **5 Efek Distorsi Real-Time**
    - `Glitch Cyberpunk` (sobekan scanline + *RGB split* + korupsi karakter), `Gelombang (Wave)`, `CRT / VHS Retro`, `Fisheye (Cembung)`, dan `Pusaran (Spiral)` lengkap dengan slider **Intensitas Distorsi (`10%–100%`)**.
 5. **AI Efek Latar (`selfie_segmenter.tflite` + MediaPipe)**
@@ -162,8 +163,9 @@ Jendela **Video to ASCII - Professional Studio** akan langsung terbuka.
 ## Panduan Menggunakan UI Studio (Langkah demi Langkah)
 
 ### 1. Memilih Sumber Media
-- **Buka Video atau Foto**: Klik tombol biru **`Pilih Video / Foto...`** di pojok kanan atas, lalu pilih file `.mp4/.mkv/.mov` atau foto `.jpg/.png/.webp`.
-- **Mode Webcam Live**: Klik tombol **`Webcam Live`** untuk menampilkan kamera secara *real-time*. Klik **`■ Stop Webcam`** untuk kembali ke mode demo.
+- **Buka Video atau Foto**: Klik tombol biru **`Pilih Video/Foto`** di pojok kanan atas, lalu pilih file `.mp4/.mkv/.mov` atau foto `.jpg/.png/.webp`.
+- **Mode Webcam Live**: Klik tombol **`Webcam`** untuk menampilkan kamera secara *real-time*. Klik **`■ Stop Cam`** untuk kembali ke mode demo.
+- **Kamera Virtual (Zoom / Google Meet / Discord / OBS)**: Klik tombol **`Virtual Cam`** untuk memancarkan hasil ASCII saat ini (1280×720) sebagai perangkat kamera virtual (mis. *OBS Virtual Camera*). Klik **`● Stop VCam`** untuk berhenti.
 - **Mode Demo Live**: Saat pertama kali dibuka tanpa memilih file, aplikasi otomatis menampilkan animasi demo agar kamu bisa langsung mencoba semua pengaturan.
 
 ### 2. Mengatur Pemutaran & Audio
@@ -177,6 +179,7 @@ Jendela **Video to ASCII - Professional Studio** akan langsung terbuka.
 - **`Mode Warna`**: Pilih antara `Warna Asli (RGB)`, `Putih Klasik`, `Matrix Hijau`, `Retro Amber`, `Gradasi Cyberpunk`, `Gradasi Sunset`, atau `Gradasi Aurora` (seluruhnya memakai gradasi 256-level & interpolasi warna halus).
 - **`Gaya Karakter`**:
   - `Halus (Detail Tinggi)`: 95 karakter terkalibrasi, cocok untuk umum.
+  - `Sketsa Tepi (Edge)`: menggambar kontur wajah/objek dengan karakter arah `|`, `/`, `-`, `\` berdasarkan gradien Sobel.
   - `Ultra-HD Braille (2x4)`: detail ekstra tajam (8× sub-piksel).
   - `Kalimat Kustom (Teks)`: otomatis memunculkan kolom **`Isi Kalimat`** dan dropdown **`Gerakan`** (`Jalan Kiri`, `Jalan Kanan`, `Hujan Matrix`, `Naik-Turun`, `Diagonal`, `Diam`). Ketik teks bebas dan lihat hasilnya langsung berubah *live*!
   - `Blok Modern (░▒▓█)`, `Standar Klasik`, `Minimalis`.
@@ -186,13 +189,14 @@ Jendela **Video to ASCII - Professional Studio** akan langsung terbuka.
   - `Hybrid (BG ASCII)`: orang tetap video asli, latar belakang berubah menjadi ASCII.
   *(Saat pertama kali dipilih, model AI `selfie_segmenter.tflite` dimuat otomatis di latar belakang ~2–3 detik, lalu langsung aktif).*
 - **`Efek Distorsi`**: Pilih `Glitch Cyberpunk`, `Gelombang (Wave)`, `CRT / VHS Retro`, `Fisheye (Cembung)`, atau `Pusaran (Spiral)`. Saat aktif, slider **`Intensitas Distorsi` (`10%–100%`)** akan muncul otomatis.
-- **3 Opsi Cepat (Baris Paling Bawah)**:
+- **4 Opsi Cepat (Baris Paling Bawah)**:
   - `Auto-HD (Tajamkan Detail)`: aktifkan *CLAHE* & penajaman kontur.
   - `Split Preview (Asli vs ASCII)`: tampilkan perbandingan berdampingan atau hilangkan centang untuk tampilan ASCII penuh.
   - `Invert Terang/Gelap`: balik intensitas cahaya.
+  - `Reaktif Audio (Beat)`: gerakkan kecerahan, distorsi, dan kecepatan kalimat mengikuti beat musik (otomatis dari audio video, atau mikrofon *live* pada mode Webcam/Foto/Demo).
 
 ### 4. Menyimpan & Mengekspor Hasil
-- **Simpan 1 Frame (Snapshot)**: Klik **`Simpan Frame`** untuk menyimpan frame saat ini sebagai gambar **`.png`** atau teks murni **`.txt`**.
+- **Simpan 1 Frame (Snapshot)**: Klik **`Simpan`** untuk menyimpan frame saat ini sebagai gambar **`.png`** atau teks murni **`.txt`**.
 - **Export Video (`.mp4` / `.gif`)**:
   1. Klik tombol **`Export`** (saat video dimuat).
   2. Pilih format: **`MP4 Video (H.264 + Audio)`** atau **`GIF Animasi (15 FPS Web-Ready)`**.
@@ -235,6 +239,7 @@ python video_to_ascii.py foto_saya.jpg --terminal --style braille --color rgb
 **Kontrol Keyboard Saat Mode Terminal (Windows & macOS):**
 - `Spasi` : Jeda / Lanjutkan (*Pause / Play*)
 - `M` : Mute / Unmute Audio
+- `R` : Nyalakan / Matikan Reaktif Audio (Beat)
 - `D` : Ganti Efek Distorsi
 - `C` : Ganti Mode Warna
 - `S` : Ganti Gaya Karakter
@@ -278,7 +283,7 @@ python video_to_ascii.py foto_saya.jpg --export foto_matrix.gif --style kalimat 
 | `--no-audio` | *(flag)* | `False` | Matikan suara saat `--terminal` atau `--export .mp4` |
 | `--width`, `-w` | `60` – `360` | `180` | Lebar kolom karakter |
 | `--color` | `rgb`, `mono`, `matrix`, `amber`, `cyberpunk`, `sunset`, `ocean` | `rgb` | Skema warna & gradasi output |
-| `--style` | `detail`, `braille`, `kalimat`, `blok`, `standar`, `minimal` | `detail` | Gaya karakter ASCII |
+| `--style` | `detail`, `edge`, `braille`, `kalimat`, `blok`, `standar`, `minimal` | `detail` | Gaya karakter ASCII |
 | `--text` | `"teks bebas"` | `"ASCII STUDIO - ..."` | Isi kalimat untuk `--style kalimat` |
 | `--text-motion` | `scroll_left`, `scroll_right`, `rain_down`, `up_down`, `diagonal`, `static` | `scroll_left` | Arah gerakan teks pada mode `kalimat` |
 | `--bg` | `normal`, `subject_only`, `hybrid_bg` | `normal` | Mode segmentasi AI (`selfie_segmenter.tflite`) |
@@ -287,6 +292,7 @@ python video_to_ascii.py foto_saya.jpg --export foto_matrix.gif --style kalimat 
 | `--contrast` | `0.5` – `2.4` | `1.15` | Tingkat kontras |
 | `--no-enhance` | *(flag)* | `False` | Matikan Auto-HD (CLAHE + sharpening) |
 | `--invert` | *(flag)* | `False` | Balik terang/gelap |
+| `--audio-reactive` | *(flag)* | `False` | Aktifkan denyut visual ASCII mengikuti energi/beat audio |
 | `--speed` | angka desimal (mis. `1.0`, `1.5`) | `1.0` | Kecepatan putar di mode `--terminal` |
 
 ---
@@ -313,3 +319,4 @@ python video_to_ascii.py foto_saya.jpg --export foto_matrix.gif --style kalimat 
 | Webcam gagal dibuka | Windows | Pastikan kamera tidak sedang dipakai Zoom/Meet/Discord/OBS dan aktifkan izin kamera di *Settings → Privacy & security → Camera*. |
 | Mode `Efek Latar (AI)` menampilkan peringatan model tidak ditemukan | Semua | Pastikan file `selfie_segmenter.tflite` ada di folder yang sama dengan `video_to_ascii.py`, dan `mediapipe` sudah terpasang (`pip install mediapipe`). |
 | Karakter `░▒▓█` atau Braille tampak kotak di Terminal | Windows | Gunakan **Windows Terminal** (bukan Command Prompt lawas) dengan font **Consolas** atau **Cascadia Mono**. |
+| Tombol `Virtual Cam` gagal membuka perangkat | Windows / macOS | Pastikan **OBS Studio** (OBS Virtual Camera) sudah terpasang. Di macOS, jalankan OBS Virtual Camera minimal sekali agar ekstensi kamera terdaftar. |

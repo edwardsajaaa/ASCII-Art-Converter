@@ -45,7 +45,7 @@ from ascii_engine import (
     play_video_terminal,
 )
 from audio_player import AudioEnvelope, MicReactor, VideoAudioPlayer
-from exporter import ExportOptions, ExportResult, LiveWebcamRecorder, export_image_ascii, export_video_ascii
+from exporter import ExportOptions, ExportResult, LiveWebcamRecorder, VirtualCamOutput, export_image_ascii, export_video_ascii
 
 IS_MAC = sys.platform == "darwin"
 UI_FONT = "Helvetica Neue" if IS_MAC else ("Segoe UI" if os.name == "nt" else "DejaVu Sans")
@@ -287,6 +287,7 @@ class VideoToAsciiApp:
         self.is_webcam = False
         self.is_image = False
         self.webcam_recorder = LiveWebcamRecorder()
+        self.virtual_cam = VirtualCamOutput(width=1280, height=720, fps=30)
 
         self.fps = 30.0
         self.total_frames = 0
@@ -389,13 +390,15 @@ class VideoToAsciiApp:
 
         btns = ttk.Frame(hdr, style="Card.TFrame")
         btns.pack(side=tk.RIGHT)
-        ttk.Button(btns, text="Pilih Video / Foto...", style="Accent.TButton", command=self.choose_video).pack(side=tk.LEFT, padx=(0, 6))
-        self.btn_webcam = ttk.Button(btns, text="Webcam Live", style="Secondary.TButton", command=self.toggle_webcam)
+        ttk.Button(btns, text="Pilih Video/Foto", style="Accent.TButton", command=self.choose_video).pack(side=tk.LEFT, padx=(0, 6))
+        self.btn_webcam = ttk.Button(btns, text="Webcam", style="Secondary.TButton", command=self.toggle_webcam)
         self.btn_webcam.pack(side=tk.LEFT, padx=(0, 6))
+        self.btn_vcam = ttk.Button(btns, text="Virtual Cam", style="Secondary.TButton", command=self.toggle_virtual_cam)
+        self.btn_vcam.pack(side=tk.LEFT, padx=(0, 6))
         self.btn_export = ttk.Button(btns, text="Export", style="Secondary.TButton", command=self.handle_export_click)
         self.btn_export.pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(btns, text="Terminal", style="Secondary.TButton", command=self.open_in_terminal).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(btns, text="Simpan Frame", style="Secondary.TButton", command=self.save_snapshot).pack(side=tk.LEFT)
+        ttk.Button(btns, text="Simpan", style="Secondary.TButton", command=self.save_snapshot).pack(side=tk.LEFT)
 
         # 2. PREVIEW CANVAS
         pwrap = tk.Frame(self.root, bg="#222836", padx=1, pady=1)
@@ -545,7 +548,7 @@ class VideoToAsciiApp:
             self.cap.release()
             self.cap = None
         self.is_webcam = self.is_image = False
-        self.btn_webcam.configure(text="Webcam Live", style="Secondary.TButton")
+        self.btn_webcam.configure(text="Webcam", style="Secondary.TButton")
         self.btn_export.configure(text="Export", style="Secondary.TButton")
         self.scale_seek.configure(state=tk.NORMAL)
         gc.collect()
@@ -679,7 +682,7 @@ class VideoToAsciiApp:
         self.cap, self.video_path, self.is_webcam, self.fps, self.total_frames = cam, None, True, 30.0, 0
         w, h = int(cam.get(cv2.CAP_PROP_FRAME_WIDTH) or 640), int(cam.get(cv2.CAP_PROP_FRAME_HEIGHT) or 480)
         self.lbl_source.configure(text=f"  •  ● LIVE WEBCAM ({w}x{h})")
-        self.btn_webcam.configure(text="■ Stop Webcam", style="Danger.TButton")
+        self.btn_webcam.configure(text="■ Stop Cam", style="Danger.TButton")
         self.btn_export.configure(text="● Rekam MP4", style="Secondary.TButton")
         self.scale_seek.configure(state=tk.DISABLED)
         self.btn_mute.configure(text="🔇 Webcam", state=tk.DISABLED)
@@ -688,6 +691,23 @@ class VideoToAsciiApp:
         self.btn_play.configure(text="⏸ Jeda")
         self.next_due = time.perf_counter()
         self._sync_audio_reactor()
+
+    def toggle_virtual_cam(self) -> None:
+        if self.virtual_cam.is_active:
+            self.virtual_cam.stop()
+            self.btn_vcam.configure(text="Virtual Cam", style="Secondary.TButton")
+            self._render_current_frame()
+            return
+        if self.virtual_cam.start():
+            self.btn_vcam.configure(text="● Stop VCam", style="Danger.TButton")
+            messagebox.showinfo(
+                "Virtual Camera Aktif",
+                f"Kamera virtual aktif pada perangkat:\n{self.virtual_cam.device_name} (1280x720)\n\n"
+                "Pilih perangkat ini di Zoom, Google Meet, Discord, atau OBS Studio.",
+            )
+            self._render_current_frame()
+        else:
+            messagebox.showerror("Virtual Camera Gagal", self.virtual_cam.last_error or "Tidak dapat membuka Virtual Camera.")
 
     # --- EXPORT, TERMINAL, SNAPSHOT ---
 
@@ -909,6 +929,9 @@ class VideoToAsciiApp:
 
         if self.is_webcam and self.webcam_recorder.is_recording:
             self.webcam_recorder.write_frame(rgb)
+        if self.virtual_cam.is_active:
+            if not self.virtual_cam.send_frame(rgb):
+                self.btn_vcam.configure(text="Virtual Cam", style="Secondary.TButton")
 
         pad = 12
         rows, cols = grid.shape
@@ -937,16 +960,17 @@ class VideoToAsciiApp:
         self.canvas.create_image(cw // 2, ch // 2, image=self._photo_ref, anchor=tk.CENTER)
 
         res_info = f"{cols}x{rows} ({cols*2}x{rows*4} px)" if self.config.charset_key == "braille" else f"{cols}x{rows} char"
+        vcam_tag = "  •  📡 VCAM" if self.virtual_cam.is_active else ""
         if self.is_webcam:
             rec = f"  •  ● REC {self.webcam_recorder.frames_written}f" if self.webcam_recorder.is_recording else ""
-            self.lbl_stats.configure(text=f"LIVE WEBCAM  •  {res_info}{rec}")
+            self.lbl_stats.configure(text=f"LIVE WEBCAM  •  {res_info}{rec}{vcam_tag}")
         elif self.is_image:
-            self.lbl_stats.configure(text=f"MODE FOTO  •  {res_info}")
+            self.lbl_stats.configure(text=f"MODE FOTO  •  {res_info}{vcam_tag}")
         elif self.cap and self.total_frames > 0:
             cs, ts = int(self.current_frame_idx / self.fps), int(self.total_frames / self.fps)
-            self.lbl_stats.configure(text=f"{cs//60:02d}:{cs%60:02d} / {ts//60:02d}:{ts%60:02d}  •  {res_info}")
+            self.lbl_stats.configure(text=f"{cs//60:02d}:{cs%60:02d} / {ts//60:02d}:{ts%60:02d}  •  {res_info}{vcam_tag}")
         else:
-            self.lbl_stats.configure(text=f"LIVE DEMO  •  {res_info}")
+            self.lbl_stats.configure(text=f"LIVE DEMO  •  {res_info}{vcam_tag}")
 
     def _tick(self) -> None:
         now = time.perf_counter()
@@ -1006,6 +1030,7 @@ class VideoToAsciiApp:
 
     def _on_close(self) -> None:
         self._release_capture()
+        self.virtual_cam.stop()
         self._mic.stop()
         self.audio_player.close()
         self.segmenter.close()
