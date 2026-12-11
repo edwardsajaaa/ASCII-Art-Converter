@@ -122,6 +122,7 @@ class AsciiConfig:
     text_motion: str = "scroll_left"
     enhance: bool = True
     invert: bool = False
+    audio_reactive: bool = False
     speed: float = 1.0
 
 
@@ -522,17 +523,25 @@ class AsciiConverter:
             cols = max(16, int(round(rows / max(0.05, aspect))))
         return cols, rows
 
-    def _tone(self, gray: np.ndarray, cfg: AsciiConfig) -> np.ndarray:
-        if cfg.contrast != 1.0 or cfg.brightness != 0:
-            gray = np.clip((gray.astype(np.float32) - 128.0) * cfg.contrast + 128.0 + cfg.brightness, 0, 255).astype(np.uint8)
+    def _tone(self, gray: np.ndarray, cfg: AsciiConfig, audio_level: float = 0.0) -> np.ndarray:
+        contrast = cfg.contrast
+        brightness = cfg.brightness
+        if cfg.audio_reactive and audio_level > 0.005:
+            contrast = min(2.6, contrast * (1.0 + 0.30 * audio_level))
+            brightness = brightness + int(round(28.0 * audio_level))
+        if contrast != 1.0 or brightness != 0:
+            gray = np.clip((gray.astype(np.float32) - 128.0) * contrast + 128.0 + brightness, 0, 255).astype(np.uint8)
         return (255 - gray) if cfg.invert else gray
 
     def process_frame(
         self, frame_bgr: np.ndarray, config: AsciiConfig,
         max_rows: Optional[int] = None, fg_mask: Optional[np.ndarray] = None, t_sec: float = 0.0,
+        audio_level: float = 0.0, text_phase: Optional[float] = None,
     ) -> Tuple[np.ndarray, np.ndarray]:
+        a_lvl = float(np.clip(audio_level, 0.0, 1.0)) if config.audio_reactive else 0.0
+        eff_dist_s = float(np.clip(config.distortion_strength * (0.40 + 0.95 * a_lvl), 0.05, 1.0)) if config.audio_reactive else config.distortion_strength
         if config.distortion_mode != "none":
-            frame_bgr = self.distortion.apply(frame_bgr, config.distortion_mode, config.distortion_strength, t_sec, config.width * 2)
+            frame_bgr = self.distortion.apply(frame_bgr, config.distortion_mode, eff_dist_s, t_sec, config.width * 2)
 
         h, w = frame_bgr.shape[:2]
         cols, rows = self.compute_grid_size(w, h, config.width, max_rows)
@@ -545,7 +554,7 @@ class AsciiConverter:
             if config.enhance:
                 sg = self._clahe.apply(sg)
                 sg = cv2.addWeighted(sg, 1.4, cv2.GaussianBlur(sg, (0, 0), 0.9), -0.4, 0)
-            sg = self._tone(sg, config)
+            sg = self._tone(sg, config, a_lvl)
             bayer = np.tile(_BAYER_4X4, ((sh + 3) // 4, (sw + 3) // 4))[:sh, :sw]
             on = (sg.astype(np.float32) > bayer).astype(np.uint8)
             if config.bg_mode == "subject_only" and fg_mask is not None:
@@ -569,7 +578,7 @@ class AsciiConverter:
             small_bgr = cv2.resize(frame_bgr, (cols, rows), interpolation=cv2.INTER_AREA)
             gray = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2GRAY)
 
-        gray = self._tone(gray, config)
+        gray = self._tone(gray, config, a_lvl)
         rgb = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2RGB)
 
         if config.charset_key == "kalimat":
@@ -579,7 +588,8 @@ class AsciiConverter:
             seq = np.array([pack.char_to_idx.get(c, 0) for c in phrase], dtype=np.uint8)
             n = max(1, len(seq))
             rr, cc = np.ogrid[:rows, :cols]
-            step = int(round(t_sec * 12.0))
+            text_t = text_phase if (config.audio_reactive and text_phase is not None and text_phase >= 0.0) else t_sec
+            step = int(round(text_t * 12.0))
             m = config.text_motion
             if m == "scroll_left":
                 pos = (rr * cols + cc + step) % n
@@ -611,7 +621,7 @@ class AsciiConverter:
             idx = np.where(cv2.resize(fg_mask, (cols, rows), interpolation=cv2.INTER_AREA) >= 0.35, idx, 0).astype(np.uint8)
         if config.distortion_mode == "glitch" and len(pack.chars) > 4:
             rng = np.random.default_rng(int(t_sec * 18.0) + 99)
-            cm = (idx > 0) & (rng.random(idx.shape) < 0.012 * np.clip(config.distortion_strength, 0.1, 1.0))
+            cm = (idx > 0) & (rng.random(idx.shape) < 0.012 * np.clip(eff_dist_s, 0.1, 1.0))
             if np.any(cm):
                 idx = np.where(cm, rng.integers(len(pack.chars) // 2, len(pack.chars), size=idx.shape, dtype=np.uint8), idx)
 
@@ -642,9 +652,10 @@ class AsciiConverter:
     def render_composed_frame(
         self, frame_bgr: np.ndarray, config: AsciiConfig,
         segmenter: Optional[SubjectSegmenter] = None, t_sec: float = 0.0,
+        audio_level: float = 0.0, text_phase: Optional[float] = None,
     ) -> Tuple[np.ndarray, np.ndarray]:
         fg_mask = segmenter.get_mask(frame_bgr, (256, 256)) if (config.bg_mode in ("subject_only", "hybrid_bg") and segmenter and segmenter.is_ready) else None
-        idx, rgb = self.process_frame(frame_bgr, config, fg_mask=fg_mask, t_sec=t_sec)
+        idx, rgb = self.process_frame(frame_bgr, config, fg_mask=fg_mask, t_sec=t_sec, audio_level=audio_level, text_phase=text_phase)
         ascii_rgb = self.render_preview_image(idx, rgb, config)
         if config.bg_mode == "hybrid_bg" and fg_mask is not None:
             oh, ow = ascii_rgb.shape[:2]
@@ -779,13 +790,19 @@ def play_video_terminal(media_path: str, config: Optional[AsciiConfig] = None, p
         seg = None
 
     audio = None
-    if not is_img and play_audio:
+    audio_env = None
+    if not is_img:
         try:
-            from audio_player import VideoAudioPlayer
-            audio = VideoAudioPlayer(loop=False)
-            audio.load_sync(media_path, start_playing=False)
+            from audio_player import AudioEnvelope, VideoAudioPlayer
+            if play_audio:
+                audio = VideoAudioPlayer(loop=False)
+                audio.load_sync(media_path, start_playing=False)
+            audio_env = AudioEnvelope()
+            if cfg.audio_reactive:
+                threading.Thread(target=audio_env.load, args=(media_path,), daemon=True).start()
         except Exception:
             audio = None
+    env_started = cfg.audio_reactive
 
     _enable_windows_ansi()
     fps = (cap.get(cv2.CAP_PROP_FPS) if cap else 20.0) or 30.0
@@ -850,6 +867,11 @@ def play_video_terminal(media_path: str, config: Optional[AsciiConfig] = None, p
                     cfg.enhance = not cfg.enhance
                 elif key == "i":
                     cfg.invert = not cfg.invert
+                elif key == "r":
+                    cfg.audio_reactive = not cfg.audio_reactive
+                    if cfg.audio_reactive and audio_env and not env_started:
+                        env_started = True
+                        threading.Thread(target=audio_env.load, args=(media_path,), daemon=True).start()
                 elif key in ("+", "="):
                     cfg.contrast = min(2.5, round(cfg.contrast + 0.1, 2))
                 elif key == "-":
@@ -878,7 +900,8 @@ def play_video_terminal(media_path: str, config: Optional[AsciiConfig] = None, p
                 cols_max, rows_max = max(20, ts.columns - 1), max(6, ts.lines - 2)
                 rcfg = replace(cfg, width=cols_max)
                 mask = static_mask if is_img else (seg.get_mask(frame, (256, 256)) if seg else None)
-                idx, rgb = conv.process_frame(frame, rcfg, rows_max, mask, t_sec)
+                a_lvl, a_phase = audio_env.sample(t_sec) if (cfg.audio_reactive and audio_env) else (0.0, -1.0)
+                idx, rgb = conv.process_frame(frame, rcfg, rows_max, mask, t_sec, audio_level=a_lvl, text_phase=(a_phase if a_phase >= 0.0 else None))
                 art = conv.frame_to_ansi(idx, rgb, rcfg)
 
                 if is_img:
@@ -887,8 +910,9 @@ def play_video_terminal(media_path: str, config: Optional[AsciiConfig] = None, p
                     cs, tot_s = int(f_idx / fps), int(total_frames / fps)
                     a_tag = (" | 🔇" if audio.is_muted else " | 🔊") if (audio and audio.has_audio) else ""
                     prefix = f" {'⏸' if paused else '▶'} {cs//60:02d}:{cs%60:02d}/{tot_s//60:02d}:{tot_s%60:02d}{a_tag}"
+                r_tag = " | 🎵" if cfg.audio_reactive else ""
                 d_tag = f" | {DISTORTION_MODES[cfg.distortion_mode]}" if cfg.distortion_mode != "none" else ""
-                hud = f"{prefix} | {idx.shape[1]}x{idx.shape[0]} | {COLOR_MODES[cfg.color_mode][0]}{d_tag} | [Spasi] Jeda [M] Bisu [D] Distorsi [C] Warna [S] Gaya [Q] Keluar"
+                hud = f"{prefix}{r_tag} | {idx.shape[1]}x{idx.shape[0]} | {COLOR_MODES[cfg.color_mode][0]}{d_tag} | [Spasi] Jeda [M] Bisu [R] Reaktif [D] Distorsi [C] Warna [S] Gaya [Q] Keluar"
                 sys.stdout.write(f"\x1b[H{art}\n\x1b[48;2;24;28;38m\x1b[38;2;200;210;225m{hud[:cols_max].ljust(cols_max)}\x1b[0m")
                 sys.stdout.flush()
 
@@ -904,6 +928,8 @@ def play_video_terminal(media_path: str, config: Optional[AsciiConfig] = None, p
         stop_ev.set()
         if cap:
             cap.release()
+        if audio_env:
+            audio_env.cancel()
         if audio:
             audio.close()
         if seg:

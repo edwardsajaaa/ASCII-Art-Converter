@@ -10,7 +10,7 @@ import os
 import subprocess
 import threading
 import time
-from typing import Callable, Deque, Optional
+from typing import Callable, Deque, Optional, Tuple
 
 import imageio_ffmpeg
 import numpy as np
@@ -27,6 +27,9 @@ FRAME_BYTES = CHANNELS * 2
 CHUNK_FRAMES = 4096       # ~93 ms per chunk
 PREBUFFER_CHUNKS = 3      # Pre-buffer ~280 ms sebelum bunyi agar tidak pernah underrun
 MAX_BUFFERED_CHUNKS = 32  # Maks ~3.0 detik di RAM (~1 MB tetap!)
+ENV_RATE = 60             # Resolusi envelope Reaktif Audio (titik per detik)
+_ENV_SR = 12000
+_MIC_SR, _MIC_BLOCK = 22050, 512
 
 
 class VideoAudioPlayer:
@@ -332,3 +335,135 @@ class VideoAudioPlayer:
                 stream.close()
             except Exception:
                 pass
+
+
+class _Reactor:
+    """Ubah energi audio (0..1) menjadi denyut halus: deteksi beat, attack cepat, release lembut."""
+
+    def __init__(self, rate_hz: float) -> None:
+        k = 60.0 / max(1.0, rate_hz)
+        self.alpha, self.decay = 1.0 - 0.95 ** k, 0.90 ** k
+        self.slow = self.pulse = 0.0
+
+    def push(self, e: float) -> float:
+        self.slow += (e - self.slow) * self.alpha
+        raw = min(1.0, 0.55 * e + 0.9 * max(0.0, (e - self.slow) * 3.0))
+        self.pulse = max(raw, self.pulse * self.decay)
+        return self.pulse
+
+
+class AudioEnvelope:
+    """Pra-analisis energi audio file (~0.5 MB/jam) agar preview, terminal & export bereaksi identik."""
+
+    def __init__(self) -> None:
+        self.ready = False
+        self._pulse: Optional[np.ndarray] = None
+        self._phase: Optional[np.ndarray] = None
+        self._cancel = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancel.set()
+
+    def load(self, path: str) -> bool:
+        hop = _ENV_SR // ENV_RATE
+        cmd = [
+            imageio_ffmpeg.get_ffmpeg_exe(), "-nostdin", "-v", "error", "-i", path, "-vn",
+            "-ac", "1", "-ar", str(_ENV_SR), "-f", "s16le", "pipe:1",
+        ]
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **_POPEN_KWARGS)
+        except Exception:
+            return False
+        assert proc.stdout is not None
+        parts, tail, pend = [], b"", np.empty(0, np.float32)
+        try:
+            while not self._cancel.is_set():
+                raw = proc.stdout.read(hop * 2 * 512)
+                if not raw:
+                    break
+                data = tail + raw
+                usable = len(data) // 2 * 2
+                tail = data[usable:]
+                x = np.concatenate([pend, np.frombuffer(data[:usable], np.int16).astype(np.float32) * (1.0 / 32768.0)])
+                n = len(x) // hop
+                if n:
+                    parts.append(np.sqrt(np.mean(np.square(x[: n * hop].reshape(n, hop)), axis=1)))
+                pend = x[n * hop :]
+        finally:
+            try:
+                proc.stdout.close()
+                proc.terminate()
+                proc.wait(timeout=0.5)
+            except Exception:
+                pass
+        if self._cancel.is_set() or not parts:
+            return False
+
+        env = np.concatenate(parts)
+        env = np.power(np.clip(env / max(0.01, float(np.percentile(env, 97))), 0.0, 1.0), 0.8)
+        r = _Reactor(ENV_RATE)
+        pulse = np.fromiter((r.push(float(e)) for e in env), dtype=np.float32, count=len(env))
+        self._phase = np.cumsum((0.5 + 1.5 * pulse) / ENV_RATE).astype(np.float32)
+        self._pulse = pulse
+        self.ready = True
+        return True
+
+    def sample(self, t_sec: float) -> Tuple[float, float]:
+        """Kembalikan (level denyut 0..1, fase gerak teks). Fase -1 berarti belum siap."""
+        if not self.ready or self._pulse is None or self._phase is None:
+            return 0.0, -1.0
+        i, n = max(0, int(t_sec * ENV_RATE)), len(self._pulse)
+        if i >= n:
+            return 0.0, float(self._phase[-1]) + (t_sec - n / ENV_RATE) * 0.5
+        return float(self._pulse[i]), float(self._phase[i])
+
+
+class MicReactor:
+    """Level mikrofon real-time (Webcam/Foto/Demo) dengan AGC otomatis & deteksi beat."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._stream = None
+        self._reactor = _Reactor(_MIC_SR / _MIC_BLOCK)
+        self._ref, self._pulse, self._phase = 0.02, 0.0, 0.0
+        self.error: Optional[str] = None
+
+    @property
+    def is_active(self) -> bool:
+        return self._stream is not None
+
+    def start(self) -> bool:
+        if self._stream is not None:
+            return True
+        if sd is None:
+            self.error = "Pustaka sounddevice tidak tersedia."
+            return False
+        try:
+            self._stream = sd.InputStream(samplerate=_MIC_SR, channels=1, dtype="float32", blocksize=_MIC_BLOCK, callback=self._callback)
+            self._stream.start()
+            return True
+        except Exception as exc:
+            self._stream, self.error = None, str(exc)
+            return False
+
+    def _callback(self, indata: np.ndarray, frames: int, _ti, _status) -> None:
+        rms = float(np.sqrt(np.mean(np.square(indata))))
+        with self._lock:
+            self._ref = max(rms, self._ref * 0.998, 0.02)
+            self._pulse = self._reactor.push((rms / self._ref) ** 0.8)
+            self._phase += frames / _MIC_SR * (0.5 + 1.5 * self._pulse)
+
+    def sample(self) -> Tuple[float, float]:
+        with self._lock:
+            return self._pulse, self._phase
+
+    def stop(self) -> None:
+        stream, self._stream = self._stream, None
+        if stream:
+            try:
+                stream.stop()
+                stream.close()
+            except Exception:
+                pass
+        with self._lock:
+            self._pulse = 0.0

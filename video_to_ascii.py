@@ -44,7 +44,7 @@ from ascii_engine import (
     load_image_bgr,
     play_video_terminal,
 )
-from audio_player import VideoAudioPlayer
+from audio_player import AudioEnvelope, MicReactor, VideoAudioPlayer
 from exporter import ExportOptions, ExportResult, LiveWebcamRecorder, export_image_ascii, export_video_ascii
 
 IS_MAC = sys.platform == "darwin"
@@ -116,10 +116,11 @@ class ExportDialog(tk.Toplevel):
 
         ttk.Label(wrap, text="Export Foto ke PNG / TXT / Animasi" if self.is_image else "Export Hasil ke Video / GIF", style="Title.TLabel").pack(anchor="w")
         d_txt = f" • {DISTORTION_MODES[self.config.distortion_mode]}" if self.config.distortion_mode != "none" else ""
+        r_txt = " • Reaktif Audio" if self.config.audio_reactive else ""
         summary = (
             f"Sumber: {os.path.basename(self.source_path)}\n"
             f"Preset: {self.config.width} kol • {COLOR_MODES[self.config.color_mode][0]} • "
-            f"{CHARSET_PRESETS[self.config.charset_key][0]} • {BG_MODES[self.config.bg_mode]}{d_txt}"
+            f"{CHARSET_PRESETS[self.config.charset_key][0]} • {BG_MODES[self.config.bg_mode]}{d_txt}{r_txt}"
         )
         ttk.Label(wrap, text=summary, style="File.TLabel", justify=tk.LEFT, wraplength=500).pack(anchor="w", pady=(4, 14))
 
@@ -278,6 +279,8 @@ class VideoToAsciiApp:
         self.segmenter = SubjectSegmenter()
         self._seg_loading = False
         self.audio_player = VideoAudioPlayer(loop=True)
+        self._audio_env: Optional[AudioEnvelope] = None
+        self._mic = MicReactor()
 
         self.video_path: Optional[str] = None
         self.cap: Optional[cv2.VideoCapture] = None
@@ -313,6 +316,8 @@ class VideoToAsciiApp:
             self._ensure_segmenter_async()
         if initial_media and os.path.exists(initial_media):
             self.load_media(initial_media)
+        elif self.config.audio_reactive:
+            self._sync_audio_reactor()
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._tick()
@@ -466,8 +471,14 @@ class VideoToAsciiApp:
         self.var_enhance = tk.BooleanVar(value=self.config.enhance)
         self.var_split = tk.BooleanVar(value=True)
         self.var_invert = tk.BooleanVar(value=self.config.invert)
-        for text, var in [("Auto-HD (Tajamkan Detail)", self.var_enhance), ("Split Preview (Asli vs ASCII)", self.var_split), ("Invert Terang/Gelap", self.var_invert)]:
-            ttk.Checkbutton(brow, text=text, variable=var, style="Dark.TCheckbutton", command=self._on_toggle_change).pack(side=tk.LEFT, padx=(0, 18))
+        self.var_reactive = tk.BooleanVar(value=self.config.audio_reactive)
+        for text, var in [
+            ("Auto-HD (Tajamkan Detail)", self.var_enhance),
+            ("Split Preview (Asli vs ASCII)", self.var_split),
+            ("Invert Terang/Gelap", self.var_invert),
+            ("Reaktif Audio (Beat)", self.var_reactive),
+        ]:
+            ttk.Checkbutton(brow, text=text, variable=var, style="Dark.TCheckbutton", command=self._on_toggle_change).pack(side=tk.LEFT, padx=(0, 14))
         self.lbl_ai = ttk.Label(brow, text="", style="File.TLabel")
         self.lbl_ai.pack(side=tk.RIGHT)
 
@@ -504,8 +515,30 @@ class VideoToAsciiApp:
 
     # --- SUMBER MEDIA (VIDEO / FOTO / WEBCAM) ---
 
+    def _sync_audio_reactor(self) -> None:
+        """Aktifkan analisis energi video (AudioEnvelope) atau mikrofon live (MicReactor) sesuai sumber aktif."""
+        if self._audio_env:
+            self._audio_env.cancel()
+            self._audio_env = None
+        if not self.config.audio_reactive:
+            self._mic.stop()
+            return
+        if self.cap and not self.is_webcam and self.video_path:
+            self._mic.stop()
+            env = AudioEnvelope()
+            self._audio_env = env
+            threading.Thread(target=env.load, args=(self.video_path,), daemon=True).start()
+        else:
+            if not self._mic.start():
+                self.config.audio_reactive = False
+                self.var_reactive.set(False)
+                messagebox.showwarning("Mikrofon Tidak Tersedia", self._mic.error or "Tidak dapat membuka mikrofon.")
+
     def _release_capture(self) -> None:
         self.audio_player.unload()
+        if self._audio_env:
+            self._audio_env.cancel()
+            self._audio_env = None
         if self.webcam_recorder.is_recording:
             self._stop_webcam_rec(silent=True)
         if self.cap:
@@ -552,6 +585,7 @@ class VideoToAsciiApp:
         self.btn_mute.configure(text="🔇 Mode Foto", state=tk.DISABLED)
         self.is_playing = True
         self.btn_play.configure(text="⏸ Jeda")
+        self._sync_audio_reactor()
         self._render_current_frame()
 
     def load_video(self, path: str) -> None:
@@ -585,6 +619,7 @@ class VideoToAsciiApp:
             is_playing_getter=lambda: self.is_playing,
             on_ready=lambda ok: self._safe_after(self._on_audio_ready, ok),
         )
+        self._sync_audio_reactor()
 
     def _on_audio_ready(self, ok: bool) -> None:
         if not self.root.winfo_exists():
@@ -617,6 +652,7 @@ class VideoToAsciiApp:
             self.lbl_source.configure(text="  •  Mode Demo Live (Pilih Video/Foto atau aktifkan Webcam)")
             self.is_playing = True
             self.btn_play.configure(text="⏸ Jeda")
+            self._sync_audio_reactor()
             return
 
         if os.name == "nt":
@@ -651,6 +687,7 @@ class VideoToAsciiApp:
         self.is_playing = True
         self.btn_play.configure(text="⏸ Jeda")
         self.next_due = time.perf_counter()
+        self._sync_audio_reactor()
 
     # --- EXPORT, TERMINAL, SNAPSHOT ---
 
@@ -708,6 +745,8 @@ class VideoToAsciiApp:
             cmd.append("--no-enhance")
         if self.config.invert:
             cmd.append("--invert")
+        if self.config.audio_reactive:
+            cmd.append("--audio-reactive")
         try:
             if os.name == "nt":
                 subprocess.Popen(cmd, creationflags=subprocess.CREATE_NEW_CONSOLE)
@@ -824,6 +863,10 @@ class VideoToAsciiApp:
 
     def _on_toggle_change(self) -> None:
         self.config.enhance, self.config.invert = bool(self.var_enhance.get()), bool(self.var_invert.get())
+        new_react = bool(self.var_reactive.get())
+        if new_react != self.config.audio_reactive:
+            self.config.audio_reactive = new_react
+            self._sync_audio_reactor()
         self._render_current_frame()
 
     # --- RENDERING & LOOP ---
@@ -849,7 +892,19 @@ class VideoToAsciiApp:
         cw, ch = max(64, self.canvas.winfo_width()), max(64, self.canvas.winfo_height())
         seg = self.segmenter if self.segmenter.is_ready else None
         t_sec = self.current_frame_idx / max(1.0, self.fps) if (self.cap and not self.is_webcam) else (time.perf_counter() - self.demo_t0)
-        rgb, grid = self.converter.render_composed_frame(self.current_frame_bgr, self.config, segmenter=seg, t_sec=t_sec)
+        if self.config.audio_reactive:
+            if self.cap and not self.is_webcam and self._audio_env:
+                a_lvl, a_phase = self._audio_env.sample(t_sec)
+            elif self._mic.is_active:
+                a_lvl, a_phase = self._mic.sample()
+            else:
+                a_lvl, a_phase = 0.0, -1.0
+        else:
+            a_lvl, a_phase = 0.0, -1.0
+        rgb, grid = self.converter.render_composed_frame(
+            self.current_frame_bgr, self.config, segmenter=seg, t_sec=t_sec,
+            audio_level=a_lvl, text_phase=(a_phase if a_phase >= 0.0 else None),
+        )
         self.last_idx_grid, self.last_ascii_img_rgb = grid, rgb
 
         if self.is_webcam and self.webcam_recorder.is_recording:
@@ -902,7 +957,11 @@ class VideoToAsciiApp:
                     self.current_frame_bgr = cv2.flip(frm, 1)
                     self._render_current_frame()
             elif self.is_image and self.current_frame_bgr is not None:
-                if (self.config.charset_key == "kalimat" and self.config.text_motion != "static") or self.config.distortion_mode in ("glitch", "wave", "crt", "swirl"):
+                if (
+                    self.config.audio_reactive
+                    or (self.config.charset_key == "kalimat" and self.config.text_motion != "static")
+                    or self.config.distortion_mode in ("glitch", "wave", "crt", "swirl")
+                ):
                     self._render_current_frame()
             elif self.cap:
                 # Audio adalah Master Clock: video yang menyesuaikan kecepatan audio (jangan pernah seek audio saat play!)
@@ -946,6 +1005,7 @@ class VideoToAsciiApp:
 
     def _on_close(self) -> None:
         self._release_capture()
+        self._mic.stop()
         self.audio_player.close()
         self.segmenter.close()
         self.root.destroy()
@@ -973,6 +1033,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--contrast", type=float, default=1.15)
     p.add_argument("--no-enhance", action="store_true")
     p.add_argument("--invert", action="store_true")
+    p.add_argument("--audio-reactive", action="store_true", help="Aktifkan denyut visual ASCII mengikuti energi/beat audio.")
     p.add_argument("--speed", type=float, default=1.0)
     return p.parse_args()
 
@@ -982,7 +1043,7 @@ def main() -> None:
     cfg = AsciiConfig(
         width=args.width, contrast=args.contrast, charset_key=args.style, color_mode=args.color,
         bg_mode=args.bg, distortion_mode=args.distortion, distortion_strength=max(0.05, min(1.0, args.dist_strength)),
-        custom_text=args.text, text_motion=args.text_motion, enhance=not args.no_enhance, invert=args.invert, speed=args.speed,
+        custom_text=args.text, text_motion=args.text_motion, enhance=not args.no_enhance, invert=args.invert, audio_reactive=args.audio_reactive, speed=args.speed,
     )
     if args.export:
         if not args.video:

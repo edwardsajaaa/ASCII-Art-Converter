@@ -20,6 +20,7 @@ import numpy as np
 from PIL import Image
 
 from ascii_engine import AsciiConfig, AsciiConverter, SubjectSegmenter, load_image_bgr
+from audio_player import AudioEnvelope
 
 _POPEN_KWARGS = {"creationflags": 0x08000000} if os.name == "nt" else {}
 
@@ -172,8 +173,13 @@ def _prepare_segmenter(cfg: AsciiConfig) -> tuple[Optional[SubjectSegmenter], Op
 def _render_output_frame(
     conv: AsciiConverter, frame_bgr: np.ndarray, cfg: AsciiConfig,
     seg: Optional[SubjectSegmenter], t_sec: float, split_view: bool,
+    audio_env: Optional[AudioEnvelope] = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    rgb, grid = conv.render_composed_frame(frame_bgr, cfg, segmenter=seg, t_sec=t_sec)
+    a_lvl, a_phase = audio_env.sample(t_sec) if (cfg.audio_reactive and audio_env) else (0.0, -1.0)
+    rgb, grid = conv.render_composed_frame(
+        frame_bgr, cfg, segmenter=seg, t_sec=t_sec,
+        audio_level=a_lvl, text_phase=(a_phase if a_phase >= 0.0 else None),
+    )
     if split_view:
         rgb = _compose_split(frame_bgr, rgb, grid.shape)
     return _ensure_even(rgb), grid
@@ -203,13 +209,17 @@ def export_video_ascii(
         return ExportResult(False, options.output_path, error=seg_err)
 
     conv = AsciiConverter(font_size=14)
+    audio_env: Optional[AudioEnvelope] = None
+    if cfg.audio_reactive:
+        audio_env = AudioEnvelope()
+        audio_env.load(source_video_path)
     pipe: Optional[_FFmpegPipe] = None
     try:
         ret, first = cap.read()
         if not ret or first is None:
             return ExportResult(False, options.output_path, error="Video kosong atau tidak dapat dibaca.")
 
-        first_rgb, _ = _render_output_frame(conv, first, cfg, seg, 0.0, options.split_view)
+        first_rgb, _ = _render_output_frame(conv, first, cfg, seg, 0.0, options.split_view, audio_env)
         step = max(1, int(round(fps / options.gif_fps))) if (is_gif and fps > options.gif_fps) else 1
         pipe = _FFmpegPipe(
             options.output_path, first_rgb.shape[1], first_rgb.shape[0], fps / step,
@@ -232,7 +242,7 @@ def export_video_ascii(
             if not ret or frm is None:
                 break
             src_idx += 1
-            rgb, _ = _render_output_frame(conv, frm, cfg, seg, src_idx / fps, options.split_view)
+            rgb, _ = _render_output_frame(conv, frm, cfg, seg, src_idx / fps, options.split_view, audio_env)
             pipe.write(rgb)
             if progress_callback and (pipe.frames_written % 3 == 0 or src_idx >= total):
                 est_tot = max(src_idx, total)
