@@ -920,7 +920,8 @@ class VideoToAsciiApp:
             r_tag = (
                 f"HYBRID BG ({cols}x{rows})" if self.config.bg_mode == "hybrid_bg"
                 else (f"BRAILLE HD ({cols*2}x{rows*4} px)" if self.config.charset_key == "braille"
-                else (f"KALIMAT ({cols}x{rows})" if self.config.charset_key == "kalimat" else f"ASCII ({cols}x{rows})"))
+                else (f"SKETSA TEPI ({cols}x{rows})" if self.config.charset_key == "edge"
+                else (f"KALIMAT ({cols}x{rows})" if self.config.charset_key == "kalimat" else f"ASCII ({cols}x{rows})")))
             )
             self._badge(right, r_tag)
             ch_c = max(left.shape[0], right.shape[0])

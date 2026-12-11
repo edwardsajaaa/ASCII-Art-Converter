@@ -22,6 +22,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 CHARSET_PRESETS: Dict[str, Tuple[str, str]] = {
     "detail": ("Halus (Detail Tinggi)", "".join(chr(c) for c in range(32, 127))),
+    "edge": ("Sketsa Tepi (Edge)", " .,:;+*#%@"),
     "braille": ("Ultra-HD Braille (2x4)", ""),
     "kalimat": ("Kalimat Kustom (Teks)", ""),
     "blok": ("Blok Modern (░▒▓█)", " ░▒▓█"),
@@ -307,11 +308,19 @@ class GlyphPack:
         else:
             items = [(arr.mean(), ch, arr) for ch in dict.fromkeys(" " + raw_chars) for arr in (self._render_glyph(ch, font, gw, gh),)]
             items.sort(key=lambda x: x[0])
-            self.chars = "".join(x[1] for x in items)
-            self.atlas = np.stack([x[2] for x in items], axis=0)
+            chars_list = [x[1] for x in items]
+            atlas_list = [x[2] for x in items]
             dens = np.array([x[0] for x in items], dtype=np.float32)
             norm = (dens / max(1.0, float(dens[-1]))) * 255.0
             self.lut = np.argmin(np.abs(np.arange(256, dtype=np.float32)[:, None] - norm[None, :]), axis=1).astype(np.uint8)
+            if mode == "edge":
+                for ech in ("|", "/", "-", "\\"):
+                    if ech not in chars_list:
+                        chars_list.append(ech)
+                        atlas_list.append(self._render_glyph(ech, font, gw, gh))
+            self.chars = "".join(chars_list)
+            self.atlas = np.stack(atlas_list, axis=0)
+            self.char_to_idx = {ch: i for i, ch in enumerate(chars_list)}
 
         self.char_array = np.array(list(self.chars), dtype="<U1")
 
@@ -370,7 +379,7 @@ class _FontTier:
     def get_pack(self, key: str) -> GlyphPack:
         key = key if key in CHARSET_PRESETS else "detail"
         if key not in self.packs:
-            mode = key if key in ("blok", "braille", "kalimat") else "ascii"
+            mode = key if key in ("blok", "braille", "kalimat", "edge") else "ascii"
             if mode == "kalimat" and self._font_bold is None:
                 self._font_bold = _load_font(self.size, bold=True)
             font = self._font_bold if mode == "kalimat" else self.font
@@ -617,6 +626,20 @@ class AsciiConverter:
             return idx, np.where(vis[:, :, None], graded, 0).astype(np.uint8)
 
         idx = pack.lut[gray]
+        if config.charset_key == "edge":
+            # Deteksi arah kontur Sobel (terkoreksi rasio aspek sel) -> |, /, -, \
+            blur = cv2.GaussianBlur(gray, (3, 3), 0)
+            gx = cv2.Sobel(blur, cv2.CV_32F, 1, 0, ksize=3)
+            gy = cv2.Sobel(blur, cv2.CV_32F, 0, 1, ksize=3) * float(self._tier(cols).char_aspect)
+            mag = np.hypot(gx, gy)
+            thr = max(48.0, float(np.percentile(mag, 82)))
+            is_edge = mag >= thr
+            if np.any(is_edge):
+                ang = np.mod(np.degrees(np.arctan2(gy, gx)), 180.0)
+                ebin = ((ang + 22.5) // 45.0).astype(np.int32) & 3  # 0:|, 1:/, 2:-, 3:\
+                edge_lut = np.array([pack.char_to_idx[c] for c in ("|", "/", "-", "\\")], dtype=np.uint8)
+                idx = np.where(is_edge, edge_lut[ebin], idx).astype(np.uint8)
+                gray = np.where(is_edge, np.maximum(gray, 168), gray)
         if config.bg_mode == "subject_only" and fg_mask is not None:
             idx = np.where(cv2.resize(fg_mask, (cols, rows), interpolation=cv2.INTER_AREA) >= 0.35, idx, 0).astype(np.uint8)
         if config.distortion_mode == "glitch" and len(pack.chars) > 4:
